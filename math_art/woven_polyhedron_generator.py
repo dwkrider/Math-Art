@@ -166,12 +166,15 @@ for _sid, _ in ARCHIMEDEAN:
 # TT, TC, TO, TCO and TID are tuned so the ribbons arch over their
 # neighbours (the woven look of the other solids) while staying clear
 # of each other once thickened and subdivided -- a thinner Middle
-# Width is what leaves room for the arches on these solids.
-_PRESETS['TT'] = dict(tri_rot=-74.85, pen_rot=-40.53, pen_inset=0.30,
-                      tri_inset=0.15, r_ico=0.47, pen_curve=0.59,
-                      tri_curve=0.0, handle_pen=1.93, handle_tri=0.64,
-                      mid_width=0.17, width_pen=50.65, width_tri=0.0,
-                      rib_samples=14)
+# Width is what leaves room for the arches on these solids.  TT's
+# faces sit at very different depths, so it also uses Roundness to
+# bring its outer polygons out to a common sphere.
+_PRESETS['TT'] = dict(tri_rot=-18.41, pen_rot=-17.75, pen_inset=0.33,
+                      tri_inset=0.15, r_ico=0.65, pen_curve=0.98,
+                      tri_curve=0.0, handle_pen=1.97, handle_tri=0.38,
+                      mid_width=0.27, width_pen=50.65, width_tri=0.0,
+                      rib_samples=14,
+                      roundness=0.90)
 _PRESETS['CO'] = dict(tri_rot=67.98, pen_rot=-34.75, pen_inset=0.20,
                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
                       tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
@@ -373,6 +376,24 @@ def inset_faces(faces, factor):
     return res
 
 
+def round_faces(faces, amount):
+    """Slide each polygon along its centre direction toward the
+    sphere through the outermost polygon centre (0 = on its face,
+    1 = every centre at the same radius), so a solid whose faces sit
+    at very different depths reads as round."""
+    if amount == 0.0:
+        return
+    r_max = max(fd["center"].length for fd in faces)
+    for fd in faces:
+        c = fd["center"]
+        r = c.length
+        if r < 1e-9:
+            continue
+        d = c * ((r + (r_max - r) * amount) / r) - c
+        fd["verts"] = [v + d for v in fd["verts"]]
+        fd["center"] = c + d
+
+
 def spin_faces(faces, deg):
     a = math.radians(deg)
     for fd in faces:
@@ -499,6 +520,7 @@ def build(p, swap="dist"):
     # per vertex (the dual face there = the ring of face-centroids)
     outer = inset_faces([_fd([Vp[i] for i in f]) for f in Fp],
                         p.pen_inset)
+    round_faces(outer, getattr(p, "roundness", 0.0))
     inner = inset_faces([_fd([Vd[fi] * r_in for fi in rings[v]])
                          for v in range(len(Vp))], p.tri_inset)
     spin_faces(inner, p.tri_rot)        # + = CCW
@@ -602,6 +624,8 @@ if _IN_BLENDER:
                 setattr(self, key, val)
             # smooth shading defaults on unless the preset opts out
             self.smooth_shading = preset.get("smooth_shading", True)
+            # only a few solids need it; every other preset resets it
+            self.roundness = preset.get("roundness", 0.0)
 
     class MESH_OT_woven_polyhedron_add(bpy.types.Operator):
         """Add a woven polyhedron: twisted ribbons bridging the inset
@@ -680,6 +704,12 @@ if _IN_BLENDER:
             name="Taper (Inner)", default=0.0, min=0.0, max=100.0,
             description="How fast the inner half reaches the middle "
                         "width (0 = linear)")
+        roundness: FloatProperty(
+            name="Roundness", default=0.0, min=0.0, max=1.0,
+            description="Push every outer polygon out to a common "
+                        "sphere so solids whose faces sit at very "
+                        "different depths read as round (0 = on its "
+                        "face, 1 = all at the same radius)")
         rib_samples: IntProperty(
             name="Ribbon Segments", default=14, min=2, max=40,
             description="Lengthwise segments per ribbon")
@@ -774,7 +804,7 @@ if _IN_BLENDER:
                          "tri_inset", "r_ico", "pen_curve",
                          "tri_curve", "handle_pen", "handle_tri",
                          "mid_width", "width_pen", "width_tri",
-                         "rib_samples"):
+                         "roundness", "rib_samples"):
                 lay.prop(self, prop)
             lay.separator()
             lay.prop(self, "thickness")
