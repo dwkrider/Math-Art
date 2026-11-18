@@ -167,10 +167,10 @@ for _sid, _ in ARCHIMEDEAN:
 # neighbours (the woven look of the other solids) while staying clear
 # of each other once thickened and subdivided -- a thinner Middle
 # Width is what leaves room for the arches on these solids.
-_PRESETS['TT'] = dict(tri_rot=-74.85, pen_rot=-40.53, pen_inset=0.30,
-                      tri_inset=0.15, r_ico=0.47, pen_curve=0.59,
-                      tri_curve=0.0, handle_pen=1.93, handle_tri=0.64,
-                      mid_width=0.17, width_pen=50.65, width_tri=0.0,
+_PRESETS['TT'] = dict(tri_rot=-66.06, pen_rot=-44.18, pen_inset=0.35,
+                      tri_inset=0.16, r_ico=0.53, pen_curve=0.50,
+                      tri_curve=0.0, handle_pen=2.14, handle_tri=0.43,
+                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 _PRESETS['CO'] = dict(tri_rot=67.98, pen_rot=-34.75, pen_inset=0.20,
                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
