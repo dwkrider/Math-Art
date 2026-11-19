@@ -163,7 +163,7 @@ _ARCH_DEFAULT = dict(tri_rot=67.98, pen_rot=-25.0, pen_inset=0.35,
 for _sid, _ in ARCHIMEDEAN:
     _PRESETS.setdefault(_sid, dict(_ARCH_DEFAULT))
 
-# TT, TC, TO, TCO and TID are tuned so the ribbons arch over their
+# TT, TC, TO, TCO, TID and SD are tuned so the ribbons arch over their
 # neighbours (the woven look of the other solids) while staying clear
 # of each other once thickened and subdivided -- a thinner Middle
 # Width is what leaves room for the arches on these solids.
@@ -227,10 +227,10 @@ _PRESETS['TID'] = dict(tri_rot=59.43, pen_rot=-39.41, pen_inset=0.22,
                        tri_curve=0.0, handle_pen=1.15, handle_tri=0.33,
                        mid_width=0.22, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
-_PRESETS['SD'] = dict(tri_rot=67.98, pen_rot=-30.00, pen_inset=0.20,
-                      tri_inset=0.35, r_ico=0.60, pen_curve=0.00,
-                      tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['SD'] = dict(tri_rot=79.18, pen_rot=-26.08, pen_inset=0.19,
+                      tri_inset=0.25, r_ico=0.65, pen_curve=0.21,
+                      tri_curve=0.0, handle_pen=1.40, handle_tri=0.30,
+                      mid_width=0.31, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 
 # geodesic sphere: triangular outer faces with degree-5/6 vertices,
