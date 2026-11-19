@@ -163,7 +163,7 @@ _ARCH_DEFAULT = dict(tri_rot=67.98, pen_rot=-25.0, pen_inset=0.35,
 for _sid, _ in ARCHIMEDEAN:
     _PRESETS.setdefault(_sid, dict(_ARCH_DEFAULT))
 
-# TT, TC, TO, TCO, TID and SD are tuned so the ribbons arch over their
+# TT, TC, TO, TCO, TD, RID, TID and SD are tuned so the ribbons arch over their
 # neighbours (the woven look of the other solids) while staying clear
 # of each other once thickened and subdivided -- a thinner Middle
 # Width is what leaves room for the arches on these solids.
@@ -208,19 +208,19 @@ _PRESETS['ID'] = dict(tri_rot=70.68, pen_rot=-25.00, pen_inset=0.35,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 _PRESETS['TD'] = dict(tri_rot=42.72, pen_rot=-29.26, pen_inset=0.35,
-                      tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                      tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+                      tri_inset=0.18, r_ico=0.59, pen_curve=0.30,
+                      tri_curve=0.02, handle_pen=1.60, handle_tri=0.39,
+                      mid_width=0.28, width_pen=50.65, width_tri=48.72,
                       rib_samples=14)
 _PRESETS['TI'] = dict(tri_rot=93.39, pen_rot=-52.63, pen_inset=0.35,
                       tri_inset=0.17, r_ico=0.60, pen_curve=0.30,
                       tri_curve=0.0, handle_pen=1.27, handle_tri=0.40,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
-_PRESETS['RID'] = dict(tri_rot=72.06, pen_rot=-15.16, pen_inset=0.35,
-                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                       tri_curve=0.0, handle_pen=0.73, handle_tri=0.40,
-                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['RID'] = dict(tri_rot=68.35, pen_rot=-25.61, pen_inset=0.35,
+                       tri_inset=0.35, r_ico=0.58, pen_curve=0.45,
+                       tri_curve=0.0, handle_pen=0.94, handle_tri=0.41,
+                       mid_width=0.29, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
 _PRESETS['TID'] = dict(tri_rot=59.43, pen_rot=-39.41, pen_inset=0.22,
                        tri_inset=0.29, r_ico=0.66, pen_curve=0.59,
