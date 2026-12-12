@@ -33,7 +33,8 @@
 # - David A. Reimann, "Connections between Hitomezashi Patterns and
 #   Truchet Tiling", Bridges 2023.
 # - Colin Defant and Noah Kravitz, "Loops and Regions in Hitomezashi
-#   Patterns", Discrete Mathematics, 2024 -- the loop structure of
+#   Patterns", arXiv:2201.03461 (2022),
+#   https://arxiv.org/abs/2201.03461 -- the loop structure of
 #   hitomezashi patterns.
 
 import numpy as np

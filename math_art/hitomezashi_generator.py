@@ -22,7 +22,8 @@
 # - David A. Reimann, "Connections between Hitomezashi Patterns and
 #   Truchet Tiling", Bridges 2023.
 # - Colin Defant and Noah Kravitz, "Loops and Regions in Hitomezashi
-#   Patterns", Discrete Mathematics, 2024 -- the loop structure; every
+#   Patterns", arXiv:2201.03461 (2022),
+#   https://arxiv.org/abs/2201.03461 -- the loop structure; every
 #   closed loop has length 4 mod 8.
 # - Megan Martinez, "Hitomezashi Wallpaper Triptych", JMM 2027 Art
 #   Exhibition -- the wallpaper symmetries of two-word designs, stitched.
