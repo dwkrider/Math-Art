@@ -47,18 +47,24 @@ SYMMETRY_LABELS = {
 }
 
 
+VOWELS = set("aeiouAEIOU")
+
+
 def parse_word(text):
-    """'0110 1' -> [0, 1, 1, 0, 1]; any other character is an error."""
+    """Turn typed text into bits.
+
+    0 and 1 are bits; any other digit counts by parity (odd = 1), so the
+    digits of pi or e can be typed straight in; a letter is 1 for a
+    vowel and 0 for a consonant, the classic way to stitch a name.
+    Spaces and punctuation are skipped.  '0110 1' -> [0, 1, 1, 0, 1]."""
     bits = []
     for ch in str(text):
-        if ch in '01':
-            bits.append(int(ch))
-        elif ch in ' ,_-':
-            continue
-        else:
-            raise ValueError(f"words are made of 0 and 1 only, not '{ch}'")
+        if ch.isdigit():
+            bits.append(int(ch) % 2)
+        elif ch.isalpha():
+            bits.append(1 if ch in VOWELS else 0)
     if not bits:
-        raise ValueError("empty word")
+        raise ValueError("a word needs at least one digit or letter")
     return bits
 
 
@@ -570,10 +576,14 @@ def _selftest():
               f"{relief}): {len(V)} verts, chi {chi}"
               f"{', closed' if closed else ''}")
 
-    for bad_word in ("0120", "", "ab"):
+    for bad_word in ("", " -,."):
         try:
             parse_word(bad_word)
         except ValueError:
             continue
         raise AssertionError(f"'{bad_word}' should be rejected")
+    for text, want in (("01 10", [0, 1, 1, 0]), ("3.1415", [1, 1, 0, 1, 1]),
+                       ("Ada", [1, 0, 1])):
+        if parse_word(text) != want:
+            raise AssertionError(f"parse_word({text!r}) != {want}")
     print("RESULT: OK")
