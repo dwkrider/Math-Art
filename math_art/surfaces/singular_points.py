@@ -1,0 +1,1040 @@
+# Singular points, connected-piece witnesses and singularity-aware mesh
+# operations for implicit algebraic surfaces F(x, y, z) = 0.
+#
+# Part of the Math Art surfaces engine (`math_art/surfaces/`).  Python +
+# numpy only -- no `bpy` -- so it imports and self-tests headlessly.
+#
+# WHAT IT COMPUTES
+#
+#   1. Every singular point of the real surface: the real solutions of
+#      F = dF/dx = dF/dy = dF/dz = 0.  They are found by homotopy
+#      continuation on the gradient system grad F = 0 alone -- square,
+#      three equations of degree d-1 -- from the total-degree start
+#      system x_i^(d-1) = 1 with the "gamma trick", then filtered to the
+#      real endpoints that lie on F = 0.  An ordinary node is a
+#      NONSINGULAR solution of grad F = 0 (its Hessian is invertible),
+#      so its path is well conditioned all the way in; that is what
+#      makes the count of nodes reliable where a grid search is not.
+#      Each point is then typed by its Hessian: rank 3 indefinite is a
+#      node (a cone), rank 3 definite an isolated real point, rank 2 a
+#      cusp-type point, and a point that lies on a whole curve of
+#      singularities is reported as such instead of being counted.
+#
+#   2. A point on every connected piece of the surface inside a ball
+#      (the critical points of the squared distance to a point y near
+#      the ball's centre, the classical construction of Seidenberg used
+#      in Hauenstein's real-points algorithm), solved by a linear-
+#      product homotopy.  Together with the singular points this hits
+#      every piece of the surface inside the ball, so a piece the
+#      sampling grid stepped over can be detected instead of silently
+#      missing.
+#
+#   3. Mesh operations that use them: clipping a mesh exactly to a
+#      sphere (rim vertices solved onto F = 0 and |x| = r together, the
+#      way Bertini_real decomposes its sphere-intersection curve),
+#      rebuilding each node as one exact apex vertex, splitting the
+#      surface into the pieces the singular points separate it into,
+#      and finding real curves (umbrella handles) the mesher cannot
+#      draw.
+#
+# DERIVATIVES WITHOUT SYMBOLIC ALGEBRA.  The presets are numpy lambdas,
+# not symbolic polynomials.  Restricted to a line x + s u, a polynomial
+# of degree d is a polynomial of degree d in s, so sampling it at M > d
+# points of a circle |s| = h and taking an FFT returns its Taylor
+# coefficients EXACTLY (up to rounding -- there is no truncation and no
+# aliasing).  Six directions give F, the gradient and the full Hessian
+# at any complex point.  The same probe at two radii tells a polynomial
+# from a non-polynomial field (whose apparent degree grows with the
+# radius), which is how unsupported presets are recognised.
+#
+# References:
+# - D. J. Bates, J. D. Hauenstein, A. J. Sommese and C. W. Wampler,
+#   "Numerically Solving Polynomial Systems with Bertini", SIAM,
+#   Software, Environments, and Tools SE25 (2013) -- total-degree and
+#   linear-product homotopies (Ch. 2, 5), the gamma trick, path
+#   tracking, real solutions and a point on each connected component
+#   (Ch. 14).
+# - A. J. Sommese and C. W. Wampler, "The Numerical Solution of Systems
+#   of Polynomials Arising in Engineering and Science", World
+#   Scientific (2005).
+# - A. Seidenberg, "A new decision method for elementary algebra",
+#   Ann. of Math. (2) 60 (1954) 365-374 -- critical points of the
+#   distance function meet every connected component.
+# - J. D. Hauenstein, "Numerically computing real points on algebraic
+#   sets", Acta Appl. Math. 125 (2013) 105-119.
+# - G. M. Besana, S. Di Rocco, J. D. Hauenstein, A. J. Sommese and
+#   C. W. Wampler, "Cell decomposition of almost smooth real algebraic
+#   surfaces", Numer. Algorithms 63 (2013) 645-678.
+# - D. A. Brake, D. J. Bates, W. Hao, J. D. Hauenstein, A. J. Sommese
+#   and C. W. Wampler, "Algorithm 976: Bertini_real: numerical
+#   decomposition of real algebraic curves and surfaces", ACM Trans.
+#   Math. Softw. 44(1) (2017) -- the sphere-intersection curve, and the
+#   observation that thickening a mesh misbehaves at its singularities.
+
+import numpy as np
+
+
+# ----------------------------------------------------------------------
+# exact low-order Taylor data of a polynomial field
+# ----------------------------------------------------------------------
+
+# probe directions: the three axes give the gradient and the Hessian
+# diagonal, the three face diagonals give the off-diagonal entries
+_DIRS = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1],
+                  [1, 1, 0], [1, 0, 1], [0, 1, 1]], dtype=float)
+_PAIRS = ((0, 1), (0, 2), (1, 2))
+
+
+def _ring(m):
+    return np.exp(2j * np.pi * np.arange(m) / m)
+
+
+def _eval(field, X, Y, Z):
+    """Evaluate on arrays of any shape (some fields assume flat input)."""
+    shp = np.shape(X)
+    v = field(np.ravel(X), np.ravel(Y), np.ravel(Z))
+    v = np.asarray(v)
+    if v.ndim == 0:
+        v = np.full(int(np.prod(shp)), complex(v))
+    return v.reshape(shp)
+
+
+def poly_degree(field, max_degree=40):
+    """Total degree of a polynomial field, or None if it is not one.
+
+    The restriction to a generic complex line is sampled on two circles.
+    For a polynomial both give the same top coefficient index; any
+    transcendental or non-analytic field fails one of the checks."""
+    rng = np.random.default_rng(271828)
+    p = rng.normal(size=3) + 1j * rng.normal(size=3)
+    u = rng.normal(size=3) + 1j * rng.normal(size=3)
+    u /= np.linalg.norm(u)
+    m = 128
+    degs = []
+    try:
+        with np.errstate(all='ignore'):
+            for rad in (1.5, 6.0):
+                s = rad * _ring(m)
+                P = p[:, None] + u[:, None] * s[None, :]
+                v = _eval(field, P[0], P[1], P[2]).astype(complex)
+                if not np.all(np.isfinite(v)):
+                    return None
+                c = np.abs(np.fft.fft(v) / m)
+                top = c.max()
+                if top == 0.0:
+                    return None
+                nz = np.nonzero(c > 1e-11 * top)[0]
+                degs.append(int(nz.max()))
+    except Exception:
+        return None
+    if degs[0] != degs[1] or degs[0] >= m // 2 or degs[0] > max_degree:
+        return None
+    return degs[0] if degs[0] >= 1 else None
+
+
+def taylor2(field, X, degree):
+    """F, gradient and Hessian of a polynomial field of the given degree
+    at complex points X (P, 3).  Also returns a magnitude scale of F
+    around each point, against which "F = 0" is judged."""
+    X = np.asarray(X, dtype=complex)
+    m = max(int(degree) + 1, 3)
+    h = 0.5 * (1.0 + np.abs(X).max(axis=1))                   # (P,)
+    w = _ring(m)
+    pts = (X[:, None, None, :]
+           + (h[:, None, None, None] * w[None, None, :, None])
+           * _DIRS[None, :, None, :])                         # (P,6,m,3)
+    with np.errstate(all='ignore'):
+        v = _eval(field, pts[..., 0], pts[..., 1], pts[..., 2])
+    v = v.astype(complex)
+    c = np.fft.fft(v, axis=-1) / m                            # a_k h^k
+    F = c[:, :, 0].mean(axis=1)
+    d1 = c[:, :, 1] / h[:, None]
+    d2 = 2.0 * c[:, :, 2] / (h[:, None] ** 2)
+    G = d1[:, :3]
+    H = np.empty((len(X), 3, 3), dtype=complex)
+    for i in range(3):
+        H[:, i, i] = d2[:, i]
+    for k, (i, j) in enumerate(_PAIRS):
+        hij = 0.5 * (d2[:, 3 + k] - d2[:, i] - d2[:, j])
+        H[:, i, j] = hij
+        H[:, j, i] = hij
+    scale = np.abs(v[:, 0, :]).max(axis=1)
+    return F, G, H, scale
+
+
+# ----------------------------------------------------------------------
+# homotopy path tracking
+# ----------------------------------------------------------------------
+
+def _solve(A, b):
+    """Batched A x = b that survives singular members (they get NaN)."""
+    try:
+        return np.linalg.solve(A, b[..., None])[..., 0]
+    except np.linalg.LinAlgError:
+        out = np.full(b.shape, np.nan + 0j)
+        for i in range(len(A)):
+            try:
+                out[i] = np.linalg.solve(A[i], b[i])
+            except np.linalg.LinAlgError:
+                pass
+        return out
+
+
+def track(target, start, X0, gamma, max_steps=4000, tol=1e-10,
+          diverge=1e7):
+    """Track H(x, t) = (1 - t) G(x) + gamma t S(x) from t = 1 to t = 0.
+
+    `target(X)` and `start(X)` return (value (P,n), Jacobian (P,n,n)).
+    Adaptive RK4 predictor and Newton corrector, all paths at once with
+    their own step sizes.  Returns (endpoints (P,n), status (P,)) where
+    status is 'ok', 'infinite' or 'failed'; endpoints of singular
+    solutions come back as the best approximation reached."""
+    X = np.array(X0, dtype=complex)
+    P = len(X)
+    t = np.ones(P)
+    dt = np.full(P, 0.02)
+    status = np.array(['run'] * P, dtype=object)
+    streak = np.zeros(P, dtype=int)
+
+    def H_and_J(Xs, ts):
+        G, JG = target(Xs)
+        S, JS = start(Xs)
+        a = (1.0 - ts)[:, None]
+        b = (gamma * ts)[:, None]
+        Hv = a * G + b * S
+        J = a[:, :, None] * JG + b[:, :, None] * JS
+        Ht = -G + gamma * S
+        return Hv, J, Ht
+
+    def velocity(Xs, ts):
+        _Hv, J, Ht = H_and_J(Xs, ts)
+        return -_solve(J, Ht)                    # dx/dt
+
+    for _ in range(max_steps):
+        act = np.nonzero(status == 'run')[0]
+        if len(act) == 0:
+            break
+        x0 = X[act]
+        t0 = t[act]
+        h = np.minimum(dt[act], t0)              # never step past t = 0
+        # RK4 in t (steps are negative: t decreases)
+        k1 = velocity(x0, t0)
+        k2 = velocity(x0 - 0.5 * h[:, None] * k1, t0 - 0.5 * h)
+        k3 = velocity(x0 - 0.5 * h[:, None] * k2, t0 - 0.5 * h)
+        k4 = velocity(x0 - h[:, None] * k3, t0 - h)
+        x1 = x0 - (h[:, None] / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+        t1 = t0 - h
+        # Newton corrector, three iterations at most
+        good = np.all(np.isfinite(x1), axis=1)
+        conv = np.zeros(len(act), dtype=bool)
+        for it in range(3):
+            Hv, J, _Ht = H_and_J(x1, t1)
+            dx = _solve(J, -Hv)
+            ok = np.all(np.isfinite(dx), axis=1)
+            good &= ok
+            dx = np.where(ok[:, None], dx, 0.0)
+            x1 = x1 + dx
+            nx = np.linalg.norm(dx, axis=1)
+            scale = 1.0 + np.linalg.norm(x1, axis=1)
+            if it == 0:
+                first = nx / scale
+            conv |= (nx <= tol * 1e2 * scale)
+        accept = good & conv & (first < 0.1)
+        # update accepted paths
+        ia = act[accept]
+        X[ia] = x1[accept]
+        t[ia] = t1[accept]
+        streak[ia] += 1
+        grow = ia[streak[ia] >= 3]
+        dt[grow] = np.minimum(dt[grow] * 2.0, 0.1)
+        streak[grow] = 0
+        # shrink rejected ones
+        ir = act[~accept]
+        dt[ir] *= 0.5
+        streak[ir] = 0
+        # bookkeeping
+        big = np.linalg.norm(X[act], axis=1) > diverge
+        status[act[big]] = 'infinite'
+        fin = act[(t[act] <= 0.0) & ~big]
+        status[fin] = 'ok'
+        tiny = act[(dt[act] < 1e-13) & (status[act] == 'run')]
+        status[tiny] = 'failed'
+    status[status == 'run'] = 'failed'
+    return X, status
+
+
+def _newton(target, X, iters=6):
+    for _ in range(iters):
+        G, JG = target(X)
+        dx = _solve(JG, -G)
+        ok = np.all(np.isfinite(dx), axis=1)
+        X = X + np.where(ok[:, None], dx, 0.0)
+    return X
+
+
+# ----------------------------------------------------------------------
+# 1. singular points
+# ----------------------------------------------------------------------
+
+MAX_PATHS = 6000
+
+
+def critical_points(field, degree, seed=1):
+    """All complex solutions of grad F = 0 reached by a total-degree
+    homotopy: (points (P,3), status, Hessian condition) or None when
+    the path count would exceed MAX_PATHS."""
+    e = int(degree) - 1
+    if e < 1:
+        return None
+    if e ** 3 > MAX_PATHS:
+        return None
+    rng = np.random.default_rng(seed)
+    ph = rng.uniform(0, 2 * np.pi)
+    gamma = np.exp(1j * ph)
+    roots = _ring(e)
+    g = np.stack(np.meshgrid(roots, roots, roots, indexing='ij'),
+                 axis=-1).reshape(-1, 3)
+
+    def target(X):
+        _F, G, H, _s = taylor2(field, X, degree)
+        return G, H
+
+    def start(X):
+        S = X ** e - 1.0
+        J = np.zeros((len(X), 3, 3), dtype=complex)
+        for i in range(3):
+            J[:, i, i] = e * X[:, i] ** (e - 1)
+        return S, J
+
+    pts, status = track(target, start, g, gamma)
+    ok = status == 'ok'
+    pts[ok] = _newton(target, pts[ok], iters=4)
+    return pts, status
+
+
+def _stalled_near(X, status, radius):
+    """Failed paths that stalled close enough to matter.  A path headed
+    for infinity -- most of the start system's surplus solutions -- slows
+    to a halt at a large norm; only one stuck near the region of
+    interest can be hiding a real point there."""
+    bad = status == 'failed'
+    if not np.any(bad):
+        return 0
+    Xb = np.nan_to_num(X[bad], nan=np.inf)
+    n = np.linalg.norm(Xb, axis=1)
+    # and only one stalled close to a REAL point: a path stuck far out in
+    # complex space cannot be hiding a piece of the real surface
+    im = np.abs(Xb.imag).max(axis=1) if np.iscomplexobj(Xb) else 0 * n
+    return int(np.sum((n <= 4.0 * radius) & (im <= 0.05 * (1.0 + n))))
+
+
+def _dedupe(P, tol):
+    keep = []
+    for i, p in enumerate(P):
+        if all(np.linalg.norm(p - P[j]) > tol * (1 + np.linalg.norm(p))
+               for j in keep):
+            keep.append(i)
+    return keep
+
+
+def _real_polish(field, degree, P, iters=8):
+    """Gauss-Newton on the overdetermined [F; grad F] = 0 in real
+    arithmetic.  Converges quadratically at a node and still pulls a
+    cusp-type point (where the Jacobian drops rank) onto the singular
+    set, linearly."""
+    P = np.array(P, dtype=float)
+    for _ in range(iters):
+        F, G, H, _s = taylor2(field, P.astype(complex), degree)
+        r = np.concatenate([F.real[:, None], G.real], axis=1)   # (P,4)
+        J = np.concatenate([G.real[:, None, :], H.real], axis=1)  # (P,4,3)
+        for i in range(len(P)):
+            dx = np.linalg.lstsq(J[i], -r[i], rcond=1e-12)[0]
+            if np.all(np.isfinite(dx)):
+                P[i] += dx
+    return P
+
+
+def classify(field, degree, P, rel=1e-6):
+    """Type each real singular point by its Hessian."""
+    out = []
+    if len(P) == 0:
+        return out
+    _F, _G, H, _s = taylor2(field, np.asarray(P, complex), degree)
+    for i in range(len(P)):
+        ev = np.linalg.eigvalsh(0.5 * (H[i].real + H[i].real.T))
+        big = np.abs(ev).max()
+        rank = int(np.sum(np.abs(ev) > rel * max(big, 1e-300)))
+        if big == 0.0:
+            rank = 0
+        if rank == 3:
+            out.append('isolated' if (np.all(ev > 0) or np.all(ev < 0))
+                       else 'node')
+        elif rank == 2:
+            out.append('cusp')
+        else:
+            out.append('degenerate')
+    return out
+
+
+def _null_directions(H, rel=1e-6):
+    ev, vec = np.linalg.eigh(0.5 * (H + H.T))
+    big = np.abs(ev).max()
+    return [vec[:, k] for k in range(3)
+            if abs(ev[k]) <= rel * max(big, 1e-300)]
+
+
+def _cubic_along(field, degree, p, dirs):
+    """T(n, n, .) -- the s^2 coefficient (times 2) of grad F(p + s n) --
+    for each unit direction n.  It vanishes along a curve of singular
+    points through p, and generically nowhere else in the null space."""
+    m = max(int(degree) + 1, 4)
+    h = 0.5 * (1.0 + np.linalg.norm(p))
+    w = _ring(m)
+    D = np.asarray(dirs, float)
+    X = p[None, None, :] + h * w[None, :, None] * D[:, None, :]  # (K,m,3)
+    _F, G, _H, _s = taylor2(field, X.reshape(-1, 3), degree)
+    G = G.reshape(len(D), m, 3)
+    c = np.fft.fft(G, axis=1) / m
+    return 2.0 * c[:, 2, :] / h ** 2, np.abs(c[:, 1, :]).max() / h
+
+
+def _on_singular_curve(field, degree, p, H, step):
+    """True if the singular set continues away from p, i.e. p is a point
+    of a curve of singularities rather than an isolated one.
+
+    A curve of singular points through p leaves along a direction n with
+    H n = 0 AND T(n, n, .) = 0 (grad F vanishes to second order along
+    it).  The null space is scanned for that direction -- a fixed fan of
+    probes is not enough, because Gauss-Newton started even a few degrees
+    off the curve falls back into p -- and the best candidate is then
+    confirmed by a probe that must stay on the singular set."""
+    basis = _null_directions(H)
+    if not basis:
+        return False
+    if len(basis) == 1:
+        dirs = [basis[0]]
+    elif len(basis) == 2:
+        a = np.linspace(0, np.pi, 720, endpoint=False)
+        dirs = (np.cos(a)[:, None] * basis[0][None, :]
+                + np.sin(a)[:, None] * basis[1][None, :])
+    else:
+        k = np.arange(1500) + 0.5
+        th = np.arccos(1 - k / 1500.0)          # upper hemisphere
+        ph = np.pi * (1 + 5 ** 0.5) * k
+        dirs = np.stack([np.cos(ph) * np.sin(th), np.sin(ph) * np.sin(th),
+                         np.cos(th)], axis=1)
+    T, ref = _cubic_along(field, degree, p, dirs)
+    mag = np.linalg.norm(T, axis=1)
+    scale = max(mag.max(), ref, 1e-300)
+    n = np.asarray(dirs[int(np.argmin(mag))], float)
+    best = mag.min()
+    # refine the direction inside the null space by a shrinking search:
+    # T is only LINEAR in the angle error, so a grid alone leaves a
+    # residual of the grid spacing
+    if len(basis) >= 2:
+        B = np.array(basis)
+        delta = 0.05
+        for _ in range(60):
+            cands = []
+            for v in B:
+                t = v - (v @ n) * n
+                if np.linalg.norm(t) > 1e-9:
+                    t /= np.linalg.norm(t)
+                    cands += [n + delta * t, n - delta * t]
+            cands = [c / np.linalg.norm(c) for c in cands]
+            Tc, _r = _cubic_along(field, degree, p, cands)
+            mc = np.linalg.norm(Tc, axis=1)
+            k = int(np.argmin(mc))
+            if mc[k] < best:
+                n, best = cands[k], mc[k]
+            else:
+                delta *= 0.5
+            if delta < 1e-9:
+                break
+    if best > 1e-6 * scale:
+        return False
+    for sgn in (1.0, -1.0):
+        q = _real_polish(field, degree, [p + sgn * step * n], iters=12)[0]
+        F, G, _H, sc = taylor2(field, q[None, :].astype(complex), degree)
+        res = (abs(F[0]) + np.linalg.norm(G[0]) * step) / max(sc[0], 1e-300)
+        if (np.linalg.norm(q - p) > 0.3 * step
+                and np.isfinite(res) and res < 1e-6):
+            return True
+    return False
+
+
+def singular_points(field, degree=None, seed=1, radius=np.inf):
+    """Real singular points of F = 0.
+
+    Returns a dict with 'points' (K,3), 'types' (list of 'node',
+    'isolated', 'cusp', 'degenerate'), 'curve_points' (real singular
+    points found to lie on a curve of singularities, not counted),
+    'degree', 'paths', 'failed' (paths that stalled within 4 * radius
+    of the origin -- a nonzero count means a point there may have been
+    missed; paths stalling farther out are on their way to infinity) --
+    or None when the field is not a supported polynomial."""
+    if degree is None:
+        degree = poly_degree(field)
+    if degree is None or degree < 2:
+        return None
+    cp = critical_points(field, degree, seed=seed)
+    if cp is None:
+        return None
+    X, status = cp
+    fin = (status == 'ok') & np.all(np.isfinite(X), axis=1)
+    Xf = X[fin]
+    nrm = 1.0 + np.abs(Xf).max(axis=1) if len(Xf) else np.zeros(0)
+    # singular endpoints converge slowly, so realness is judged loosely
+    # and every candidate is polished in real arithmetic afterwards
+    real = np.abs(Xf.imag).max(axis=1) <= 1e-4 * nrm if len(Xf) else []
+    cand = Xf[real].real if len(Xf) else np.zeros((0, 3))
+    out = {'points': np.zeros((0, 3)), 'types': [], 'curve_points':
+           np.zeros((0, 3)), 'degree': int(degree),
+           'paths': int(len(X)),
+           'failed': _stalled_near(X, status, radius)}
+    if len(cand) == 0:
+        return out
+    cand = _real_polish(field, degree, cand)
+    F, G, H, sc = taylor2(field, cand.astype(complex), degree)
+    on = (np.abs(F) <= 1e-7 * sc) & (np.linalg.norm(G, axis=1)
+                                     <= 1e-5 * sc)
+    cand = cand[on]
+    H = H[on].real
+    if len(cand) == 0:
+        return out
+    keep = _dedupe(cand, 1e-6)
+    cand, H = cand[keep], H[keep]
+    types = classify(field, degree, cand)
+    pts, typ, curve = [], [], []
+    for p, h_, ty in zip(cand, H, types):
+        if ty in ('cusp', 'degenerate') and _on_singular_curve(
+                field, degree, p, h_, 1e-2 * (1 + np.linalg.norm(p))):
+            curve.append(p)
+            continue
+        pts.append(p)
+        typ.append(ty)
+    out['points'] = np.array(pts).reshape(-1, 3)
+    out['types'] = typ
+    out['curve_points'] = np.array(curve).reshape(-1, 3)
+    return out
+
+
+# ----------------------------------------------------------------------
+# 2. a point on every connected piece inside a ball
+# ----------------------------------------------------------------------
+
+def _linprod(A, b, X):
+    """Product of the linear forms A_k . X + b_k and its gradient."""
+    L = X @ A.T + b[None, :]                                  # (P,m)
+    m = L.shape[1]
+    pre = np.ones_like(L)
+    suf = np.ones_like(L)
+    for k in range(1, m):
+        pre[:, k] = pre[:, k - 1] * L[:, k - 1]
+        suf[:, m - 1 - k] = suf[:, m - k] * L[:, m - k]
+    val = pre[:, -1] * L[:, -1]
+    others = pre * suf                                        # (P,m)
+    grad = others @ A                                         # (P,n)
+    return val, grad
+
+
+def component_witnesses(field, degree, centre=(0.0, 0.0, 0.0),
+                        radius=1.0, seed=7):
+    """Real critical points of |x - y|^2 on F = 0, y a random point
+    within 1e-3 radius of the centre.  Each connected piece of the
+    surface inside the ball that reaches deeper than ~2e-3 radius from
+    its rim contains one of these points or a singular point.
+
+    The criticality condition is written with TWO multipliers, the Fritz
+    John form of the book's eq. (14.12):
+
+        lambda0 (x - y) + lambda1 grad F(x) = 0,   F(x) = 0,
+        alpha0 lambda0 + alpha1 lambda1 = 1      (a random patch),
+
+    so the limit lambda0 -> 0 (a plain Lagrange multiplier running off
+    to infinity) is a finite point and its path does not stall.  Solved
+    by a 2-homogeneous linear-product homotopy with d * 3 (d-1)^2 paths.
+    Returns (points (K,3), paths stalled near the ball) or None if
+    unsupported or too large."""
+    d = int(degree)
+    npaths = d * 3 * (d - 1) ** 2
+    if d < 2 or npaths > MAX_PATHS:
+        return None
+    rng = np.random.default_rng(seed)
+    c0 = np.asarray(centre, float)
+    y = c0 + 1e-3 * radius * rng.normal(size=3) / np.sqrt(3.0)
+    gamma = np.exp(1j * rng.uniform(0, 2 * np.pi))
+    cplx = lambda *s: rng.normal(size=s) + 1j * rng.normal(size=s)
+    A4, b4 = cplx(d, 3), cplx(d)                    # F's start factors
+    Ai = [cplx(d - 1, 3) for _ in range(3)]
+    bi = [cplx(d - 1) for _ in range(3)]
+    Ci = cplx(3, 2)                                 # lambda factors
+    alpha = cplx(2)                                 # the patch
+
+    def target(Z):
+        X, l0, l1 = Z[:, :3], Z[:, 3], Z[:, 4]
+        F, G, H, _s = taylor2(field, X, d)
+        val = np.empty((len(Z), 5), complex)
+        J = np.zeros((len(Z), 5, 5), complex)
+        val[:, :3] = l0[:, None] * (X - y[None, :]) + l1[:, None] * G
+        J[:, :3, :3] = (l0[:, None, None] * np.eye(3)[None]
+                        + l1[:, None, None] * H)
+        J[:, :3, 3] = X - y[None, :]
+        J[:, :3, 4] = G
+        val[:, 3] = F
+        J[:, 3, :3] = G
+        val[:, 4] = alpha[0] * l0 + alpha[1] * l1 - 1.0
+        J[:, 4, 3], J[:, 4, 4] = alpha[0], alpha[1]
+        return val, J
+
+    def start(Z):
+        X, L = Z[:, :3], Z[:, 3:5]
+        val = np.empty((len(Z), 5), complex)
+        J = np.zeros((len(Z), 5, 5), complex)
+        for i in range(3):
+            pv, pg = _linprod(Ai[i], bi[i], X)
+            lm = L @ Ci[i]
+            val[:, i] = pv * lm
+            J[:, i, :3] = pg * lm[:, None]
+            J[:, i, 3:5] = pv[:, None] * Ci[i][None, :]
+        pv, pg = _linprod(A4, b4, X)
+        val[:, 3] = pv
+        J[:, 3, :3] = pg
+        val[:, 4] = L @ alpha - 1.0
+        J[:, 4, 3:5] = alpha[None, :]
+        return val, J
+
+    # start solutions: one factor of F's product, lambda from the patch
+    # plus one equation's lambda-factor, one x-factor from each of the
+    # other two equations
+    starts = []
+    for k in range(d):
+        for i in range(3):
+            lam = np.linalg.solve(np.array([Ci[i], alpha]),
+                                  np.array([0.0, 1.0]))
+            o = [j for j in range(3) if j != i]
+            for k1 in range(d - 1):
+                for k2 in range(d - 1):
+                    M = np.array([A4[k], Ai[o[0]][k1], Ai[o[1]][k2]])
+                    r = -np.array([b4[k], bi[o[0]][k1], bi[o[1]][k2]])
+                    x = np.linalg.solve(M, r)
+                    starts.append(np.concatenate([x, lam]))
+    Z0 = np.array(starts)
+    Z, status = track(target, start, Z0, gamma)
+    ok = (status == 'ok') & np.all(np.isfinite(Z), axis=1)
+    Z[ok] = _newton(target, Z[ok], iters=4)
+    # a path stalling with lambda0 -> 0 is converging into the singular
+    # locus (grad F = 0 on F = 0), often a COMPLEX curve of it; real
+    # singular points are found by singular_points, so only stalls with
+    # lambda0 alive can hide a piece
+    lam0 = np.abs(Z[:, 3]) / np.maximum(np.abs(Z[:, 3:5]).max(axis=1), 1e-300)
+    st2 = np.where((status == 'failed') & (lam0 < 1e-2), 'singular', status)
+    failed = _stalled_near(Z[:, :3], st2, radius + np.linalg.norm(c0))
+    Zf = Z[ok, :3]          # reality is judged on x alone (Sec. 14.5)
+    if len(Zf) == 0:
+        return np.zeros((0, 3)), failed
+    real = np.abs(Zf.imag).max(axis=1) <= 1e-6 * (1 + np.abs(Zf).max(axis=1))
+    P = Zf[real].real
+    if len(P):
+        F, _G, _H, sc = taylor2(field, P.astype(complex), d)
+        P = P[np.abs(F) <= 1e-7 * sc]
+        P = P[np.linalg.norm(P - c0[None, :], axis=1) <= radius]
+        P = P[_dedupe(P, 1e-7)] if len(P) else P
+    return P.reshape(-1, 3), failed
+
+
+# ----------------------------------------------------------------------
+# 3. mesh operations
+# ----------------------------------------------------------------------
+
+def _real_grad(field, P, h=1e-6):
+    P = np.asarray(P, float)
+    g = np.empty_like(P)
+    for i in range(3):
+        e = np.zeros(3)
+        e[i] = h
+        g[:, i] = (_eval(field, *(P + e).T) - _eval(field, *(P - e).T)) \
+            / (2 * h)
+    return g
+
+
+def _onto_sphere_curve(field, P, r, iters=8):
+    """Newton (minimum-norm steps) onto F = 0 and |x|^2 = r^2 together."""
+    P = np.array(P, float)
+    for _ in range(iters):
+        F = np.real(_eval(field, *P.T))
+        G = _real_grad(field, P, h=1e-6 * max(r, 1e-6))
+        s = np.einsum('ij,ij->i', P, P) - r * r
+        for i in range(len(P)):
+            J = np.array([G[i], 2.0 * P[i]])
+            res = np.array([F[i], s[i]])
+            try:
+                dx = -J.T @ np.linalg.solve(J @ J.T, res)
+            except np.linalg.LinAlgError:
+                continue
+            if np.all(np.isfinite(dx)) and np.linalg.norm(dx) < 0.25 * r:
+                P[i] += dx
+    # a final exact radial snap keeps the rim on the sphere to rounding
+    n = np.linalg.norm(P, axis=1, keepdims=True)
+    return P * (r / np.where(n > 0, n, 1.0))
+
+
+def clip_to_ball(verts, tris, r, field=None):
+    """Cut a triangle mesh at the sphere |x| = r and keep the inside.
+
+    Triangles crossing the sphere are split along it; each new vertex is
+    put on the sphere and, when `field` is given, onto F = 0 as well, so
+    the rim is the exact intersection curve rather than a sawtooth of
+    whole triangles.  New vertices are shared through their edge key, so
+    the cut does not open cracks."""
+    V = np.asarray(verts, float)
+    T = np.asarray(tris, np.int64)
+    if len(T) == 0:
+        return V, T
+    inside = np.einsum('ij,ij->i', V, V) <= r * r
+    n_in = inside[T].sum(axis=1)
+    keep = T[n_in == 3]
+    cut = T[(n_in == 1) | (n_in == 2)]
+    if len(cut) == 0:
+        return _compact(V, keep)
+    newv = {}
+    pts = []
+
+    def edge_pt(a, b):                       # a inside, b outside
+        key = (min(a, b), max(a, b))
+        if key in newv:
+            return newv[key]
+        pa, pb = V[a], V[b]
+        d = pb - pa
+        A = d @ d
+        B = 2 * pa @ d
+        C = pa @ pa - r * r
+        disc = max(B * B - 4 * A * C, 0.0)
+        s = (-B + np.sqrt(disc)) / (2 * A) if A > 0 else 0.0
+        pts.append(pa + min(max(s, 0.0), 1.0) * d)
+        newv[key] = len(V) + len(pts) - 1
+        return newv[key]
+
+    out = [keep]
+    add = []
+    for tri in cut:
+        ins = inside[tri]
+        if ins.sum() == 1:
+            k = int(np.nonzero(ins)[0][0])
+            a, b, c = tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]
+            add.append((a, edge_pt(a, b), edge_pt(a, c)))
+        else:
+            k = int(np.nonzero(~ins)[0][0])
+            c, a, b = tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]
+            pbc, pca = edge_pt(b, c), edge_pt(a, c)
+            add.append((a, b, pbc))
+            add.append((a, pbc, pca))
+    P = np.array(pts)
+    if field is not None and len(P):
+        P = _onto_sphere_curve(field, P, r)
+    else:
+        P = P * (r / np.linalg.norm(P, axis=1, keepdims=True))
+    V2 = np.vstack([V, P])
+    T2 = np.vstack(out + [np.array(add, np.int64)])
+    return _compact(V2, T2)
+
+
+def _compact(V, T):
+    if len(T) == 0:
+        return V[:0], T.reshape(0, 3)
+    used = np.unique(T)
+    remap = np.full(len(V), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return V[used], remap[T]
+
+
+def _directed_boundary(T):
+    """Directed edges whose reverse is absent (open edges)."""
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    keyset = set(map(tuple, E))
+    return [tuple(e) for e in E if (e[1], e[0]) not in keyset]
+
+
+def sharpen_points(verts, tris, points, cell):
+    """Rebuild the mesh around each singular point as one exact apex.
+
+    The extractor truncates a cone about one fine cell short of its
+    apex.  Every triangle with a vertex within `1.75 * cell` of the point
+    is removed and each opening that leaves is fanned to a single new
+    vertex AT the point, so the sheets meet exactly there (a non-
+    manifold vertex, as on the true surface).  Returns (verts, tris,
+    apex vertex indices, -1 where a point could not be rebuilt)."""
+    V = np.asarray(verts, float)
+    T = np.asarray(tris, np.int64)
+    apex = []
+    rho = 1.75 * cell
+    for p in np.asarray(points, float).reshape(-1, 3):
+        if len(T) == 0:
+            apex.append(-1)
+            continue
+        dv = np.linalg.norm(V - p[None, :], axis=1)
+        near = dv <= rho
+        if not near.any():
+            apex.append(-1)
+            continue
+        before = set(_directed_boundary(T))
+        drop = near[T].any(axis=1)
+        T_keep = T[~drop]
+        opened = [e for e in _directed_boundary(T_keep)
+                  if e not in before and dv[e[0]] <= 4 * rho
+                  and dv[e[1]] <= 4 * rho]
+        if not opened:
+            apex.append(-1)
+            continue
+        ia = len(V)
+        V = np.vstack([V, p[None, :]])
+        fan = np.array([(b, a, ia) for a, b in opened], np.int64)
+        T = np.vstack([T_keep, fan])
+        apex.append(ia)
+    V, T, remap = _compact_with_map(V, T)
+    apex = [int(remap[a]) if a >= 0 else -1 for a in apex]
+    return V, T, apex
+
+
+def _compact_with_map(V, T):
+    used = np.unique(T)
+    remap = np.full(len(V), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return V[used], remap[T], remap
+
+
+def pieces(tris):
+    """Label triangles by edge-connected piece.  Sheets that meet only at
+    a vertex -- the two nappes of a rebuilt node -- are separate pieces,
+    exactly as the surface minus its singular points is."""
+    T = np.asarray(tris, np.int64)
+    n = len(T)
+    parent = np.arange(n)
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    E = np.concatenate([np.sort(T[:, [0, 1]], axis=1),
+                        np.sort(T[:, [1, 2]], axis=1),
+                        np.sort(T[:, [2, 0]], axis=1)])
+    owner = np.concatenate([np.arange(n)] * 3)
+    order = np.lexsort((E[:, 1], E[:, 0]))
+    E, owner = E[order], owner[order]
+    same = np.all(E[1:] == E[:-1], axis=1)
+    for k in np.nonzero(same)[0]:
+        a, b = find(owner[k]), find(owner[k + 1])
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+    roots = np.array([find(i) for i in range(n)])
+    _u, lab = np.unique(roots, return_inverse=True)
+    return lab
+
+
+def piece_classes(verts, tris, labels, touches, rel=0.03):
+    """Group pieces that look alike: same boundedness and nearly equal
+    area and mean distance from the centre.  Pieces carried onto each
+    other by a symmetry of the surface fall in one class, which is what
+    a per-class colouring is for."""
+    V = np.asarray(verts, float)
+    T = np.asarray(tris, np.int64)
+    a = np.linalg.norm(np.cross(V[T[:, 1]] - V[T[:, 0]],
+                                V[T[:, 2]] - V[T[:, 0]]), axis=1) * 0.5
+    cen = np.linalg.norm(V[T].mean(axis=1), axis=1)
+    npc = int(labels.max()) + 1 if len(labels) else 0
+    area = np.bincount(labels, a, npc)
+    rad = np.bincount(labels, a * cen, npc) / np.maximum(area, 1e-300)
+    cls = -np.ones(npc, dtype=int)
+    reps = []
+    for i in np.argsort(-area):
+        for k, (ar, rr, tb) in enumerate(reps):
+            if (tb == touches[i] and abs(area[i] - ar) <= rel * ar
+                    and abs(rad[i] - rr) <= rel * max(rr, 1e-9)):
+                cls[i] = k
+                break
+        else:
+            cls[i] = len(reps)
+            reps.append((area[i], rad[i], touches[i]))
+    return cls, area
+
+
+def axis_real_curves(field, r, shape='BALL', samples=241):
+    """Segments of the coordinate axes that belong to the real surface
+    but have no sheet of the surface through them -- umbrella handles,
+    which a level-set mesher cannot draw because F does not change sign
+    across them.  A sample point counts when F vanishes there and F keeps
+    one sign on two small circles around the axis."""
+    out = []
+    s = np.linspace(-r, r, samples)
+    ang = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    for ax in range(3):
+        P = np.zeros((samples, 3))
+        P[:, ax] = s
+        F0 = np.real(_eval(field, *P.T))
+        o1, o2 = [i for i in range(3) if i != ax]
+        flag = np.zeros(samples, dtype=bool)
+        for k in range(samples):
+            ok = True
+            ref = None
+            for rad in (2e-3 * r, 2e-2 * r):
+                Q = np.repeat(P[k][None, :], len(ang), axis=0)
+                Q[:, o1] += rad * np.cos(ang)
+                Q[:, o2] += rad * np.sin(ang)
+                Fq = np.real(_eval(field, *Q.T))
+                if ref is None:
+                    ref = np.abs(Fq).max()
+                if (np.any(Fq > 0) and np.any(Fq < 0)) or ref == 0.0:
+                    ok = False
+                    break
+            if ok and abs(F0[k]) <= 1e-9 * max(ref, 1e-300):
+                flag[k] = True
+        # runs of flagged samples become segments
+        k = 0
+        while k < samples:
+            if flag[k]:
+                j = k
+                while j + 1 < samples and flag[j + 1]:
+                    j += 1
+                if j > k:
+                    seg = P[[k, j]].copy()
+                    out.append(seg)
+                k = j + 1
+            else:
+                k += 1
+    return out
+
+
+def missing_witnesses(witnesses, verts, tol):
+    """Witness points farther than `tol` from every mesh vertex: pieces
+    of the surface the mesh does not contain."""
+    W = np.asarray(witnesses, float).reshape(-1, 3)
+    V = np.asarray(verts, float)
+    if len(W) == 0:
+        return W
+    if len(V) == 0:
+        return W
+    miss = []
+    for w in W:
+        if np.min(np.linalg.norm(V - w[None, :], axis=1)) > tol:
+            miss.append(w)
+    return np.array(miss).reshape(-1, 3)
+
+
+# ----------------------------------------------------------------------
+# self-test
+# ----------------------------------------------------------------------
+
+def _selftest():
+    import time
+    ok = True
+
+    def check(name, cond, info=''):
+        nonlocal ok
+        ok &= bool(cond)
+        print("singular_points: %-52s %s %s"
+              % (name, 'OK' if cond else 'FAIL', info))
+
+    sphere = lambda x, y, z: x * x + y * y + z * z - 1.0
+    check("degree of the sphere is 2", poly_degree(sphere) == 2)
+    check("sin field is rejected as non-polynomial",
+          poly_degree(lambda x, y, z: np.sin(x) + y - z) is None)
+
+    # Taylor data is exact for a polynomial
+    f = lambda x, y, z: x ** 3 * y - 2 * y * z ** 2 + z ** 4 - x
+    X = np.array([[0.3 + 0.2j, -0.7, 1.1j]])
+    F, G, H, _s = taylor2(f, X, 4)
+    x, y, z = X[0]
+    Gx = np.array([3 * x * x * y - 1, x ** 3 - 2 * z * z,
+                   -4 * y * z + 4 * z ** 3])
+    Hx = np.array([[6 * x * y, 3 * x * x, 0], [3 * x * x, 0, -4 * z],
+                   [0, -4 * z, -4 * y + 12 * z * z]])
+    check("Taylor gradient and Hessian exact",
+          np.abs(G[0] - Gx).max() < 1e-10 and np.abs(H[0] - Hx).max()
+          < 1e-9)
+
+    # Cayley's nodal cubic: exactly four real nodes
+    cay = lambda x, y, z: (4 * (x * x + y * y + z * z) + 16 * x * y * z
+                           - 1.0)
+    t0 = time.time()
+    sp = singular_points(cay)
+    n = sp and sum(t == 'node' for t in sp['types'])
+    check("Cayley cubic: 4 nodes", n == 4,
+          '(%s found, %.1fs)' % (n, time.time() - t0))
+
+    # an isolated real point and a cusp
+    iso = lambda x, y, z: x * x + y * y + z * z - z ** 3
+    sp = singular_points(iso)
+    check("x^2+y^2+z^2 = z^3: origin is an isolated real point",
+          sp and 'isolated' in sp['types'])
+    cus = lambda x, y, z: x * x + y * y - z ** 3 + z ** 4
+    sp = singular_points(cus)
+    check("x^2+y^2 = z^3 - z^4: a cusp-type point at the origin",
+          sp and any(t == 'cusp' and np.linalg.norm(p) < 1e-4
+                     for p, t in zip(sp['points'], sp['types'])))
+
+    # Whitney umbrella x^2 = y^2 z: singular along the z axis, not
+    # counted as points, and its handle (z < 0) found as a real curve
+    wu = lambda x, y, z: x * x - y * y * z
+    sp = singular_points(wu)
+    check("Whitney umbrella: singular curve not counted as points",
+          sp is not None and len(sp['points']) == 0)
+    segs = axis_real_curves(wu, 1.0)
+    zseg = [s for s in segs if abs(s[0, 2] - s[1, 2]) > 0.5]
+    check("Whitney umbrella: handle z < 0 found on the z axis",
+          len(zseg) == 1 and max(zseg[0][:, 2]) < 0.05
+          and min(zseg[0][:, 2]) < -0.9)
+
+    # exact clipping: rim vertices on the sphere and on F = 0
+    from_plane = lambda x, y, z: z - 0.3 * x
+    g = np.linspace(-1.5, 1.5, 31)
+    xx, yy = np.meshgrid(g, g)
+    V = np.stack([xx.ravel(), yy.ravel(), 0.3 * xx.ravel()], axis=1)
+    idx = np.arange(31 * 31).reshape(31, 31)
+    T = np.concatenate([
+        np.stack([idx[:-1, :-1].ravel(), idx[:-1, 1:].ravel(),
+                  idx[1:, 1:].ravel()], 1),
+        np.stack([idx[:-1, :-1].ravel(), idx[1:, 1:].ravel(),
+                  idx[1:, :-1].ravel()], 1)])
+    V2, T2 = clip_to_ball(V, T, 1.0, from_plane)
+    rimv = np.unique(np.array(_directed_boundary(T2)).ravel())
+    rn = np.linalg.norm(V2[rimv], axis=1)
+    check("clip: rim vertices on the sphere",
+          np.abs(rn - 1.0).max() < 1e-9)
+    check("clip: rim vertices on the surface",
+          np.abs(from_plane(*V2[rimv].T)).max() < 1e-9)
+    check("clip: nothing kept outside the ball",
+          np.linalg.norm(V2, axis=1).max() <= 1.0 + 1e-9)
+
+    # the double cone: two nappes rebuilt to one apex, two pieces
+    cone = lambda x, y, z: x * x + y * y - z * z
+    try:
+        from . import adaptive_iso
+    except ImportError:
+        import adaptive_iso
+    V, T = adaptive_iso.contour(cone, (-1, -1, -1), (1, 1, 1),
+                                (24, 24, 24), depth=1)
+    V, T = clip_to_ball(V, T, 1.0, cone)
+    V, T, apex = sharpen_points(V, T, [[0, 0, 0]], 2.0 / 48)
+    check("cone: apex rebuilt as one exact vertex",
+          apex[0] >= 0 and np.linalg.norm(V[apex[0]]) == 0.0)
+    lab = pieces(T)
+    big = np.bincount(lab)
+    check("cone: two nappes are two pieces", np.sum(big > 20) == 2,
+          '(%d pieces)' % len(big))
+
+    # component witnesses meet both of two disjoint spheres
+    two = lambda x, y, z: ((x - 0.5) ** 2 + y * y + z * z - 0.09) * \
+        ((x + 0.5) ** 2 + y * y + z * z - 0.04)
+    W, failed = component_witnesses(two, 4, radius=1.0)
+    hit = {int(np.sign(w[0])) for w in W}
+    check("witnesses meet both components of two spheres",
+          hit == {-1, 1} and failed == 0,
+          '(%d points, %d stalled near)' % (len(W), failed))
+    miss = missing_witnesses(W, np.array([[0.5, 0, 0.3]]), 0.05)
+    check("missing_witnesses reports the absent sphere",
+          len(miss) >= 1)
+
+    print("RESULT:", "OK" if ok else "FAIL")
+    if not ok:
+        raise AssertionError("singular_points self-test failed")
