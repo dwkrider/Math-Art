@@ -684,7 +684,9 @@ if _IN_BLENDER:
                              else "no singular points")
                 if res['singular_curves']:
                     notes.append("singular along a curve")
-                if info['stalled']:
+                # Paths are expected to stall onto a singular curve, so
+                # warn only when there is none to explain them.
+                if info['stalled'] and not res['singular_curves']:
                     notes.append("!%d solver path(s) stalled near the "
                                  "surface -- a singular point may be "
                                  "missing" % info['stalled'])
