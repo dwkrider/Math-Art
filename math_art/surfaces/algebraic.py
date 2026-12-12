@@ -55,7 +55,9 @@
 #   surface" -- the ruled half-twist cubic and A. Gray's sextic
 #   (Modern Differential Geometry of Curves and Surfaces, 1997).
 
+import hashlib
 import math
+import os
 import numpy as np
 
 try:
@@ -2380,7 +2382,120 @@ SINGULAR_TYPES = ('node', 'isolated', 'cusp', 'degenerate')
 ANALYSIS_MAX_PATHS = 1000
 
 
-@_geom_cache.memoise(version=1)
+# ----------------------------------------------------------------------
+# Baked analyses.  The solve depends only on the preset's equation and
+# clip region, not on the mesh, so the results for every preset at its
+# operator defaults are computed once by tools/bake_singular_points.py
+# and shipped in data/singular_points.npz.  They are looked up by a
+# FINGERPRINT of the field -- its values at fixed sample points, plus
+# the clip region -- not by the arguments.  That has two effects:
+#   * a float the operator rounded to 32 bits still finds its entry,
+#     because the bake used the same rounded value;
+#   * an edited equation no longer matches, so it is solved live, and
+#     the self-test names the stale preset instead of serving old nodes.
+# ----------------------------------------------------------------------
+
+_BAKED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'data', 'singular_points.npz')
+_baked = None
+
+
+def field_fingerprint(kind, mu=1.3, fold=3, **params):
+    """A short stable digest of a preset's field and clip region."""
+    field = _field_of(kind, mu, fold, **params)
+    shape, r = _clip_of(kind, 0.0, **params)
+    S = np.random.default_rng(20261212).uniform(-1.0, 1.0, (24, 3))
+    S = S * (r if np.isfinite(r) else 1.0)
+    with np.errstate(all='ignore'):
+        v = np.asarray(field(S[:, 0], S[:, 1], S[:, 2]), float).ravel()
+    text = '%s|%s|%.9g|%s' % (kind, shape, r,
+                              ','.join('%.9g' % x for x in v))
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()[:20]
+
+
+def operator_defaults(kind):
+    """(mu, fold, params) as the operator passes them for a freshly
+    chosen preset: declared defaults, floats rounded to 32 bits the way
+    a Blender FloatProperty stores them."""
+    mu, fold, params = 1.3, 3, {}
+    for attr, _l, ptype, default, _lo, _hi, _d in preset_params(kind):
+        val = int(default) if ptype == 'INT' \
+            else float(np.float32(default))
+        if attr == 'mu':
+            mu = val
+        elif attr == 'fold':
+            fold = val
+        else:
+            params[attr] = val
+    return float(np.float32(mu)), int(fold), params
+
+
+def baked_analyses():
+    """{fingerprint: (kind, points, codes, curve points, info)}."""
+    global _baked
+    if _baked is None:
+        _baked = {}
+        try:
+            with np.load(_BAKED_FILE, allow_pickle=False) as z:
+                po, co = z['p_off'], z['c_off']
+                for i, fp in enumerate(z['fp']):
+                    _baked[str(fp)] = (
+                        str(z['kind'][i]),
+                        z['points'][po[i]:po[i + 1]].copy(),
+                        z['codes'][po[i]:po[i + 1]].copy(),
+                        z['curves'][co[i]:co[i + 1]].copy(),
+                        z['info'][i].copy())
+        except (OSError, KeyError, ValueError):
+            pass                        # no bake: everything is live
+    return _baked
+
+
+def write_baked(entries, path=None):
+    """Write [(kind, fingerprint, analysis tuple)] as the baked table."""
+    path = path or _BAKED_FILE
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pts, cds, crv, info = [], [], [], []
+    p_off, c_off = [0], [0]
+    for _k, _fp, (P, C, Q, I) in entries:
+        pts.append(np.asarray(P, float).reshape(-1, 3))
+        cds.append(np.asarray(C, np.int64))
+        crv.append(np.asarray(Q, float).reshape(-1, 3))
+        info.append(np.asarray(I, np.int64))
+        p_off.append(p_off[-1] + len(pts[-1]))
+        c_off.append(c_off[-1] + len(crv[-1]))
+    with open(path, 'wb') as fh:
+        np.savez_compressed(
+            fh, kind=np.array([e[0] for e in entries]),
+            fp=np.array([e[1] for e in entries]),
+            points=np.concatenate(pts) if pts else np.zeros((0, 3)),
+            codes=np.concatenate(cds) if cds else np.zeros(0, np.int64),
+            curves=np.concatenate(crv) if crv else np.zeros((0, 3)),
+            info=np.array(info, np.int64).reshape(-1, 4),
+            p_off=np.array(p_off, np.int64),
+            c_off=np.array(c_off, np.int64))
+    global _baked
+    _baked = None
+
+
+def stale_baked():
+    """Polynomial presets the solver can handle whose baked entry is
+    missing or no longer matches the field: ([missing], [stale])."""
+    sp_mod = _singular()
+    have = {v[0]: fp for fp, v in baked_analyses().items()}
+    missing, stale = [], []
+    for kind in PRESETS:
+        mu, fold, params = operator_defaults(kind)
+        deg = sp_mod.poly_degree(_field_of(kind, mu, fold, **params))
+        if not deg or (deg - 1) ** 3 > sp_mod.MAX_PATHS:
+            continue
+        if kind not in have:
+            missing.append(kind)
+        elif have[kind] != field_fingerprint(kind, mu, fold, **params):
+            stale.append(kind)
+    return missing, stale
+
+
+@_geom_cache.memoise(version=2)
 def singular_analysis(kind, mu=1.3, fold=3, **params):
     """Real singular points of a preset, in its own coordinates.
 
@@ -2389,14 +2504,24 @@ def singular_analysis(kind, mu=1.3, fold=3, **params):
     stalled paths near the region, supported (0/1)].  Unsupported
     presets -- not polynomial, or too many paths -- report supported 0
     and no points.  Independent of resolution, so one solve serves
-    every mesh of the same surface."""
+    every mesh of the same surface.  Served from the baked table when
+    the field matches an entry there; solved live otherwise."""
+    hit = baked_analyses().get(field_fingerprint(kind, mu, fold,
+                                                 **params))
+    if hit is not None:
+        return hit[1:]
+    return _solve_singular(kind, mu, fold, ANALYSIS_MAX_PATHS, **params)
+
+
+def _solve_singular(kind, mu, fold, max_paths, **params):
+    """The live solve behind `singular_analysis`, with a path budget."""
     sp_mod = _singular()
     field = _field_of(kind, mu, fold, **params)
     _shape, r = _clip_of(kind, 0.0, **params)
     deg = sp_mod.poly_degree(field)
     # The operator runs this on every new preset, so it must not stall
     # Blender: (d-1)^3 paths at degree 12 (Sarti) take most of a minute.
-    if deg and (deg - 1) ** 3 > ANALYSIS_MAX_PATHS:
+    if deg and (deg - 1) ** 3 > max_paths:
         return (np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 3)),
                 np.array([deg, (deg - 1) ** 3, 0, 0], np.int64))
     sp = sp_mod.singular_points(field, deg, radius=2.0 * r) \
@@ -4032,6 +4157,32 @@ def _selftest():
     print("algebraic: real node counts %s %s"
           % (', '.join('%s %d' % kv for kv in got.items()),
              'OK' if good else 'FAIL want %s' % want))
+
+    # The shipped analyses must describe the equations as they now are.
+    # A stale entry is harmless at run time (it stops matching and the
+    # preset is solved live) but it means the bake was forgotten.
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        missing, stale = stale_baked()
+    good = not missing and not stale
+    ok &= good
+    print("algebraic: %d baked singular analyses, all current %s"
+          % (len(baked_analyses()), 'OK' if good else
+             'FAIL missing=%s stale=%s -- run python '
+             'tools/bake_singular_points.py' % (missing, stale)))
+    # and the lookup really serves them: a solve that would take most of
+    # a minute live comes back at once
+    import time as _t
+    t0 = _t.time()
+    s_mu, s_fold, s_par = operator_defaults('SARTI_DODECIC')
+    _p, codes, _c, info = singular_analysis.__wrapped__(
+        'SARTI_DODECIC', s_mu, s_fold, **s_par)
+    dt = _t.time() - t0
+    good = bool(info[3]) and int(np.sum(codes == 0)) > 0 and dt < 5.0
+    ok &= good
+    print("algebraic: Sarti dodecic served from the bake (%d nodes, %.2fs)"
+          " %s" % (int(np.sum(codes == 0)), dt, 'OK' if good else 'FAIL'))
 
     print("RESULT:", "OK" if ok else "FAIL")
     if not ok:
