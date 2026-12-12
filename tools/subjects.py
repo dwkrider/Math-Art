@@ -27,6 +27,8 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 PARAMS = {
     # fewer, larger regions so the crosses read at icon size
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
+    # three levels: the three similar pieces still read at icon size
+    "mesh.rectangle_dissection_add": dict(depth=3, relief=0.2),
     # The hero is a relief panel (built by SETUP) cut into stacked
     # contour layers along Z -- the topographic model.  Dowels off so no
     # holes clutter the layers, assembled (explode 0) so it reads as the

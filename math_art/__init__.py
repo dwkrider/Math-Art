@@ -103,6 +103,7 @@ _MODULE_NAMES = [
     'complex_landscape_generator',
     'hitomezashi_generator',
     'collatz_tree_generator',
+    'rectangle_dissection_generator',
     'invariant_manifold_generator',
     'spacefill_generator',
     'soft_cell_generator',
