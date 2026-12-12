@@ -100,6 +100,7 @@ _MODULE_NAMES = [
     'hyperbolic_honeycomb_generator',
     'algebraic_surface_generator',
     'calabi_yau_generator',
+    'complex_landscape_generator',
     'invariant_manifold_generator',
     'spacefill_generator',
     'soft_cell_generator',

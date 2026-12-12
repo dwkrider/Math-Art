@@ -68,6 +68,7 @@ SURFACES = Menu(
         _e("object.minimal_span", 'OUTLINER_OB_SURFACE'),
         _e("mesh.seifert_surface_add", 'MOD_SIMPLIFY', "Seifert Surface"),
         _e("mesh.algebraic_surface_add", 'SURFACE_NSURFACE'),
+        _e("mesh.complex_landscape_add", 'SURFACE_NSURFACE'),
         # A Calabi-Yau threefold is six real dimensions and does
         # not fit here; these say, in their labels and their
         # descriptions, which honest 2- or 3-dimensional shadow of
