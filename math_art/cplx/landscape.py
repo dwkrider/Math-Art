@@ -152,22 +152,43 @@ def sample_grid(center, extent_re, extent_im, resolution):
 # Dynamics
 # ---------------------------------------------------------------------------
 
+MAX_PERIOD = 24        # longest attracting cycle newton_field looks for
+
+
 def newton_field(f, df, Z, relax=1.0 + 0j, iterations=40, tol=1e-10,
-                 step_scale=1e-3):
+                 step_scale=1e-3, cycle_tol=1e-7, max_period=MAX_PERIOD):
     """Run z -> z - relax f/f' from every grid point.
 
-    Returns (z_final, time, converged).  `time` is a continuous step
-    count: each step adds 1 - exp(-|step| / step_scale), so steps much
-    longer than step_scale count fully and the vanishing steps of the
-    final quadratic convergence count for nothing."""
-    z = Z.astype(complex).copy()
-    time = np.zeros(Z.shape)
-    done = np.zeros(Z.shape, dtype=bool)
-    stalled = np.zeros(Z.shape, dtype=bool)   # f' = 0: Newton is undefined
+    Plain Newton settles on a root, but a relaxed step can make every
+    root repel, and orbits then settle on an attracting CYCLE instead.
+    Both are the same event -- the orbit becomes periodic -- so time is
+    measured to periodicity: after step k the orbit's distance to
+    periodicity is d_k = min over p <= max_period of |z_k - z_(k-p)|
+    (for a root, p = 1 and d_k is just the step length).
+
+    Returns (z_final, time, converged, period):
+      time       continuous count, each step adding 1 - exp(-d_k /
+                 step_scale) until the orbit settles, so long excursions
+                 count fully and the vanishing tail counts for nothing;
+      converged  orbits that reached a root (period 1);
+      period     the period each orbit settled on, 0 if it never did.
+
+    Orbits on a cycle keep iterating to the last step, so the phase of
+    z_final says where on the cycle each point sits after exactly
+    `iterations` steps -- consistent across the whole picture."""
+    shape = Z.shape
+    z = Z.astype(complex).ravel().copy()
+    n = z.size
+    P = max(1, int(max_period))
+    hist = np.full((P, n), np.nan + 0j)       # ring of recent iterates
+    time = np.zeros(n)
+    period = np.zeros(n, dtype=int)
+    done = np.zeros(n, dtype=bool)            # no longer iterated
+    stalled = np.zeros(n, dtype=bool)         # f' = 0: Newton undefined
     with np.errstate(all='ignore'):
-        for _ in range(int(iterations)):
-            act = ~done
-            if not np.any(act):
+        for k in range(int(iterations)):
+            act = np.flatnonzero(~done)
+            if act.size == 0:
                 break
             za = z[act]
             fz = f(za)
@@ -176,18 +197,40 @@ def newton_field(f, df, Z, relax=1.0 + 0j, iterations=40, tol=1e-10,
             bad = ~np.isfinite(step)
             step[bad] = 0.0
             za = za - step
-            mag = np.abs(step)
-            time[act] += 1.0 - np.exp(-mag / step_scale)
             z[act] = za
-            conv = (mag < tol * np.maximum(1.0, np.abs(za))) | bad
-            idx = np.flatnonzero(act)
-            done.flat[idx[conv]] = True
-            stalled.flat[idx[bad]] = True
-            # a point that leaves for infinity stops too
-            far = ~np.isfinite(za) | (np.abs(za) > 1e12)
-            done.flat[idx[far]] = True
-    converged = done & ~stalled & np.isfinite(z) & (np.abs(z) < 1e12)
-    return z, time, converged
+            scale = np.maximum(1.0, np.abs(za))
+
+            # distance to periodicity, only for orbits not yet settled
+            open_ = period[act] == 0
+            oi = act[open_]
+            if oi.size:
+                zo = za[open_]
+                dist = np.abs(hist[:, oi] - zo[None, :])
+                dist = np.where(np.isfinite(dist), dist, np.inf)
+                best = np.argmin(dist, axis=0)
+                d = dist[best, np.arange(oi.size)]
+                d = np.minimum(d, np.abs(step[open_]))
+                dfin = np.where(np.isfinite(d), d, step_scale * 50.0)
+                time[oi] += 1.0 - np.exp(-dfin / step_scale)
+                # which lag p the ring slot `best` holds at this step
+                lag = (k - best) % P
+                lag = np.where(lag == 0, P, lag)
+                fixed = np.abs(step[open_]) < tol * scale[open_]
+                cyc = d < cycle_tol * scale[open_]
+                period[oi[fixed]] = 1
+                newly = cyc & ~fixed
+                period[oi[newly]] = lag[newly]
+            hist[k % P, act] = za
+
+            # roots and runaways stop; cycles keep turning
+            stop = (np.abs(step) < tol * scale) | bad | \
+                ~np.isfinite(za) | (np.abs(za) > 1e12)
+            done[act[stop]] = True
+            stalled[act[bad]] = True
+    period[stalled] = 0
+    converged = (period == 1) & np.isfinite(z) & (np.abs(z) < 1e12)
+    return (z.reshape(shape), time.reshape(shape), converged.reshape(shape),
+            period.reshape(shape))
 
 
 def escape_field(family, Z, plane='PARAMETER', constant=0j, degree=2,
@@ -431,7 +474,7 @@ PRESETS = {
         mode='NEWTON', function='CUSTOM', expression="z^3 - 1 + 0.975+1.008i",
         center_re=0.0, center_im=0.0, extent_re=4.0, extent_im=4.0,
         relax_re=0.4547805, relax_im=1.4868, iterations=500,
-        dyn_height='FLAT', coloring='PHASE', smoothing=0),
+        dyn_height='TIME', coloring='PHASE', smoothing=1),
     'MANDELBROT': dict(
         label="Mandelbrot Set",
         desc="The parameter plane of z^2 + c: bounded orbits coloured by "
@@ -464,6 +507,20 @@ PRESET_ITEMS = [(k, v['label'], v['desc']) for k, v in PRESETS.items()]
 # The whole build
 # ---------------------------------------------------------------------------
 
+def _period_report(conv, period):
+    """'97.0% settled: period 12 on 96.8%' -- what Newton's orbits did."""
+    settled = period > 0
+    if not np.any(settled):
+        return "no orbit settled"
+    vals, counts = np.unique(period[settled], return_counts=True)
+    top = int(vals[np.argmax(counts)])
+    share = 100.0 * counts.max() / period.size
+    if top == 1:
+        return f"{100.0 * conv.mean():.1f}% of points converged to a root"
+    return (f"{100.0 * settled.mean():.1f}% settled; period {top} on "
+            f"{share:.1f}% (no root is attracting)")
+
+
 def build_landscape(mode='LANDSCAPE', function='GAMMA', expression="z^3 - 1",
                     degree=3, family='QUADRATIC', plane='PARAMETER',
                     constant=0j, center=-0.5 + 0j, extent_re=9.0,
@@ -492,7 +549,7 @@ def build_landscape(mode='LANDSCAPE', function='GAMMA', expression="z^3 - 1",
     elif mode == 'NEWTON':
         f, df = make_function(function, degree, expression)
         step_scale = 1e-3 * max(extent_re, extent_im)
-        zf, T, conv = newton_field(f, df, Z, relax=complex(relax),
+        zf, T, conv, per = newton_field(f, df, Z, relax=complex(relax),
                                    iterations=iterations,
                                    step_scale=step_scale)
         H = _dyn_height(dyn_height, zf, T, iterations)
@@ -505,7 +562,7 @@ def build_landscape(mode='LANDSCAPE', function='GAMMA', expression="z^3 - 1",
             rgb[~np.isfinite(zf)] = 0.05
         else:
             rgb = None
-        report = f"{100.0 * conv.mean():.1f}% of points converged"
+        report = _period_report(conv, per)
     else:
         zf, T, esc = escape_field(family, Z, plane=plane,
                                   constant=complex(constant),
@@ -575,7 +632,7 @@ def _selftest():
     #    everywhere, and each basin's phase is its root's argument.
     f, df = make_function('POWER', 3)
     Z = sample_grid(0j, 4.0, 4.0, 120)
-    zf, T, conv = newton_field(f, df, Z, iterations=60)
+    zf, T, conv, per = newton_field(f, df, Z, iterations=60)
     if conv.mean() < 0.97:
         raise AssertionError(f"Newton z^3-1 converged on only "
                              f"{conv.mean():.3f} of the grid")
@@ -585,7 +642,7 @@ def _selftest():
         raise AssertionError("Newton z^3-1 converged off the cube roots")
     # numeric derivative path gives the same basins
     fz, _ = make_function('CUSTOM', expr="z^3 - 1")
-    zf2, _, conv2 = newton_field(fz, None, Z, iterations=60)
+    zf2, _, conv2, _ = newton_field(fz, None, Z, iterations=60)
     agree = np.mean(np.abs(zf2 - zf)[conv & conv2] < 1e-6)
     if agree < 0.995:
         raise AssertionError(f"numeric-derivative Newton disagrees "
@@ -603,7 +660,8 @@ def _selftest():
                              "(w + w^2)/2")
     f, _ = make_function('CUSTOM', expr=p['expression'])
     Z = sample_grid(0j, 4.0, 4.0, 60)
-    zf, _, conv = newton_field(f, None, Z, relax=relax, iterations=500)
+    zf, T12, conv, per = newton_field(f, None, Z, relax=relax,
+                                      iterations=500)
     good = np.isfinite(zf)
     z = zf[good]
     with np.errstate(all='ignore'):
@@ -622,8 +680,27 @@ def _selftest():
                              f"12-cycle")
     if conv.mean() > 0.02:
         raise AssertionError("twelve-cycle Newton should find no root")
+    # the engine's own period detection agrees with the direct check
+    det12 = float(np.mean(per == 12))
+    if det12 < 0.9:
+        raise AssertionError(f"period detection found 12 on only "
+                             f"{det12:.3f} of points")
+    # and settling time is a real relief, not a constant: basin interiors
+    # settle fast, the fractal borders slowly
+    settled_T = T12[per == 12]
+    spread = float(np.percentile(settled_T, 95) - np.percentile(settled_T, 5))
+    if spread < 2.0:
+        raise AssertionError(f"twelve-cycle settling time is nearly flat "
+                             f"(5-95% spread {spread:.2f} steps)")
+    # plain Newton reports period 1 wherever it converged
+    Zc = sample_grid(0j, 4.0, 4.0, 40)
+    fp, dfp = make_function('POWER', 3)
+    _, _, cv, pp = newton_field(fp, dfp, Zc, iterations=60)
+    if np.any(pp[cv] != 1):
+        raise AssertionError("converged Newton orbits should have period 1")
     print(f"twelve-cycle Newton: {100 * frac12:.1f}% of orbits on a cycle "
-          f"of exact period 12")
+          f"of exact period 12 (detected {100 * det12:.1f}%); settling "
+          f"time spans {spread:.1f} steps")
 
     # 3. Escape time: the Mandelbrot set's area (about 1.5066) from a
     #    coarse grid, and the known members / non-members.
