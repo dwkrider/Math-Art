@@ -313,19 +313,20 @@ def critical_points(field, degree, seed=1):
 
 
 def _stalled_near(X, status, radius):
-    """Failed paths that stalled close enough to matter.  A path headed
-    for infinity -- most of the start system's surplus solutions -- slows
-    to a halt at a large norm; only one stuck near the region of
-    interest can be hiding a real point there."""
-    bad = status == 'failed'
+    """Failed paths that stalled close enough to matter, as an (S,3)
+    complex array of their endpoints.  A path headed for infinity --
+    most of the start system's surplus solutions -- slows to a halt at a
+    large norm; only one stuck near the region of interest can be hiding
+    a real point there."""
+    bad = (status == 'failed') & np.all(np.isfinite(X), axis=1)
     if not np.any(bad):
-        return 0
-    Xb = np.nan_to_num(X[bad], nan=np.inf)
+        return np.zeros((0, 3), complex)
+    Xb = X[bad]
     n = np.linalg.norm(Xb, axis=1)
     # and only one stalled close to a REAL point: a path stuck far out in
     # complex space cannot be hiding a piece of the real surface
-    im = np.abs(Xb.imag).max(axis=1) if np.iscomplexobj(Xb) else 0 * n
-    return int(np.sum((n <= 4.0 * radius) & (im <= 0.05 * (1.0 + n))))
+    im = np.abs(Xb.imag).max(axis=1)
+    return Xb[(n <= 4.0 * radius) & (im <= 0.05 * (1.0 + n))]
 
 
 def _dedupe(P, tol):
@@ -488,12 +489,37 @@ def singular_points(field, degree=None, seed=1, radius=np.inf):
     # and every candidate is polished in real arithmetic afterwards
     real = np.abs(Xf.imag).max(axis=1) <= 1e-4 * nrm if len(Xf) else []
     cand = Xf[real].real if len(Xf) else np.zeros((0, 3))
+    # Paths that stalled next to the real region.  Each is polished as a
+    # real point, and what it lands on decides what it meant:
+    #   * several paths landing on ONE point (a tight cluster) found an
+    #     isolated singularity of high multiplicity -- an ordinary
+    #     triple point absorbs eight paths, which crawl in and stall
+    #     rather than converge.  These are recovered, after the curve
+    #     test confirms they are isolated;
+    #   * paths scattered along the real singular set ran into a CURVE
+    #     of singular points, which no path can converge to.  They are
+    #     curve evidence only: counting them as points put dozens of
+    #     false 'nodes' on Hauser surfaces singular along lines;
+    #   * stalls that resolve to nothing, and are real in their own
+    #     terms, are reported as possibly hiding a point.
+    stall = _stalled_near(X, status, radius)
     out = {'points': np.zeros((0, 3)), 'types': [], 'curve_points':
            np.zeros((0, 3)), 'degree': int(degree),
-           'paths': int(len(X)),
-           'failed': _stalled_near(X, status, radius)}
+           'paths': int(len(X)), 'failed': 0}
+    stall_curve = np.zeros((0, 3))
+    if len(stall):
+        S = _real_polish(field, degree, stall.real, iters=40)
+        F, G, _H, sc = taylor2(field, S.astype(complex), degree)
+        hit = (np.abs(F) <= 1e-6 * sc) & (np.linalg.norm(G, axis=1)
+                                          <= 1e-4 * sc)
+        tight = (np.abs(stall.imag).max(axis=1)
+                 <= 1e-2 * (1.0 + np.abs(stall).max(axis=1)))
+        out['failed'] = int(np.sum(~hit & tight))
+        stall_curve = S[hit]
+    rec_pts, rec_typ, stall_curve = _stall_clusters(field, degree,
+                                                    stall_curve)
     if len(cand) == 0:
-        return out
+        return _finish(out, [], [], [], rec_pts, rec_typ, stall_curve)
     cand = _real_polish(field, degree, cand)
     F, G, H, sc = taylor2(field, cand.astype(complex), degree)
     on = (np.abs(F) <= 1e-7 * sc) & (np.linalg.norm(G, axis=1)
@@ -501,7 +527,7 @@ def singular_points(field, degree=None, seed=1, radius=np.inf):
     cand = cand[on]
     H = H[on].real
     if len(cand) == 0:
-        return out
+        return _finish(out, [], [], [], rec_pts, rec_typ, stall_curve)
     keep = _dedupe(cand, 1e-6)
     cand, H = cand[keep], H[keep]
     types = classify(field, degree, cand)
@@ -513,9 +539,57 @@ def singular_points(field, degree=None, seed=1, radius=np.inf):
             continue
         pts.append(p)
         typ.append(ty)
-    out['points'] = np.array(pts).reshape(-1, 3)
+    return _finish(out, pts, typ, curve, rec_pts, rec_typ, stall_curve)
+
+
+def _stall_clusters(field, degree, S, size=3):
+    """Split polished stall endpoints S into recovered isolated points
+    (clusters of `size` or more coinciding endpoints that the curve test
+    calls isolated) and the rest, which is curve evidence.  Returns
+    (points, types, remaining endpoints)."""
+    S = np.asarray(S, float).reshape(-1, 3)
+    if len(S) < size:
+        return [], [], S
+    tol = 1e-7 * (1.0 + np.linalg.norm(S, axis=1))
+    d = np.linalg.norm(S[:, None, :] - S[None, :, :], axis=2)
+    close = d <= tol[:, None]
+    used = np.zeros(len(S), bool)
+    pts, typ = [], []
+    for i in np.argsort(-close.sum(axis=1)):
+        if used[i] or close[i].sum() < size:
+            continue
+        members = close[i] & ~used
+        p = S[members].mean(axis=0)
+        _F, _G, H, _s = taylor2(field, p[None, :].astype(complex), degree)
+        if _on_singular_curve(field, degree, p, H[0].real,
+                              1e-2 * (1 + np.linalg.norm(p))):
+            continue
+        used |= members
+        pts.append(p)
+        typ.append(classify(field, degree, p[None, :])[0])
+    return pts, typ, S[~used]
+
+
+def _finish(out, pts, typ, curve, rec_pts, rec_typ, stall_curve):
+    """Assemble singular_points' result: the converged points plus any
+    recovered from stall clusters (unless already found), and the curve
+    evidence minus anything sitting on an isolated point."""
+    pts, typ = list(pts), list(typ)
+    for p, t in zip(rec_pts, rec_typ):
+        if all(np.linalg.norm(p - q) > 1e-5 * (1 + np.linalg.norm(p))
+               for q in pts):
+            pts.append(p)
+            typ.append(t)
+    P = np.array(pts).reshape(-1, 3)
+    out['points'] = P
     out['types'] = typ
-    out['curve_points'] = np.array(curve).reshape(-1, 3)
+    # stall endpoints that crawled toward an isolated point but stopped
+    # short of it are not evidence of a curve
+    sc_ = np.asarray(stall_curve, float).reshape(-1, 3)
+    if len(sc_) and len(P):
+        d = np.linalg.norm(sc_[:, None, :] - P[None, :, :], axis=2)
+        sc_ = sc_[d.min(axis=1) > 2e-2 * (1 + np.linalg.norm(sc_, axis=1))]
+    out['curve_points'] = np.vstack([np.array(curve).reshape(-1, 3), sc_])
     return out
 
 
@@ -629,7 +703,7 @@ def component_witnesses(field, degree, centre=(0.0, 0.0, 0.0),
     # lambda0 alive can hide a piece
     lam0 = np.abs(Z[:, 3]) / np.maximum(np.abs(Z[:, 3:5]).max(axis=1), 1e-300)
     st2 = np.where((status == 'failed') & (lam0 < 1e-2), 'singular', status)
-    failed = _stalled_near(Z[:, :3], st2, radius + np.linalg.norm(c0))
+    failed = len(_stalled_near(Z[:, :3], st2, radius + np.linalg.norm(c0)))
     Zf = Z[ok, :3]          # reality is judged on x alone (Sec. 14.5)
     if len(Zf) == 0:
         return np.zeros((0, 3)), failed

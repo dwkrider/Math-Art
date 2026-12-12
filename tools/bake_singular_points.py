@@ -12,6 +12,9 @@ changed since the bake simply stops matching.  Re-run this after
 editing any preset's equation, clip region or declared defaults; the
 algebraic self-test names the presets whose entries are stale.
 
+The fingerprint tracks the EQUATIONS, not the solver: after changing
+surfaces/singular_points.py, re-bake with --all.
+
 Baking also lifts the interactive path budget: presets too slow to
 solve inside Blender (degree 12 and up, to the solver's own ceiling)
 are solved here once, so the operator gets their nodes instantly.

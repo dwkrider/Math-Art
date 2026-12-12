@@ -686,12 +686,13 @@ if _IN_BLENDER:
                              else "no singular points")
                 if res['singular_curves']:
                     notes.append("singular along a curve")
-                # Paths are expected to stall onto a singular curve, so
-                # warn only when there is none to explain them.
+                # Unresolved stalls are a caveat, not an error the user
+                # can act on: a note, not a warning, now that the
+                # analysis runs by default.
                 if info['stalled'] and not res['singular_curves']:
-                    notes.append("!%d solver path(s) stalled near the "
-                                 "surface -- a singular point may be "
-                                 "missing" % info['stalled'])
+                    notes.append("%d solver path(s) unresolved, so the "
+                                 "list may be incomplete"
+                                 % info['stalled'])
             # piece colors
             lab = res['pieces']
             if self.coloring != 'NONE' and len(lab):
