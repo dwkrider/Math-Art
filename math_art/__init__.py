@@ -102,6 +102,7 @@ _MODULE_NAMES = [
     'calabi_yau_generator',
     'complex_landscape_generator',
     'hitomezashi_generator',
+    'collatz_tree_generator',
     'invariant_manifold_generator',
     'spacefill_generator',
     'soft_cell_generator',

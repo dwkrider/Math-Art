@@ -195,6 +195,7 @@ FRACTALS = Menu(
         _e("curve.lsystem_add", 'GRAPH'),
         _e("curve.turtle_curve_add", 'MOD_CURVE'),
         _e("curve.fractal_tree_add", 'GRAPH'),
+        _e("curve.collatz_tree_add", 'OUTLINER_OB_CURVES'),
         _e("mesh.fractal_tiling_add", 'MESH_CIRCLE'),
         _e("mesh.fractal_knotwork_add", 'OUTLINER_OB_CURVES'),
         _e("mesh.fractal_reptile_add", 'MOD_TRIANGULATE'),
