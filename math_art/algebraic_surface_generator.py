@@ -502,7 +502,7 @@ if _IN_BLENDER:
             description="Shade the surface smooth")
         # ---- singular points and pieces --------------------------------
         exact_nodes: BoolProperty(
-            name="Exact Nodes", default=True,
+            name="Exact Nodes", default=False,
             description="Find every singular point of the surface by "
                         "homotopy continuation and rebuild the mesh so "
                         "the sheets meet at one exact vertex there, "
@@ -537,7 +537,7 @@ if _IN_BLENDER:
                         "points separate it into. Needs Exact Nodes, "
                         "which is what makes the sheets part at a node")
         real_curves: BoolProperty(
-            name="Real Curves and Points", default=True,
+            name="Real Curves and Points", default=False,
             description="Add the parts of the surface a mesh cannot "
                         "show: curves on the coordinate axes with no "
                         "sheet through them (umbrella handles) and "
