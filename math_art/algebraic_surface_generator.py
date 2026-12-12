@@ -502,7 +502,7 @@ if _IN_BLENDER:
             description="Shade the surface smooth")
         # ---- singular points and pieces --------------------------------
         exact_nodes: BoolProperty(
-            name="Exact Nodes", default=False,
+            name="Exact Nodes", default=True,
             description="Find every singular point of the surface by "
                         "homotopy continuation and rebuild the mesh so "
                         "the sheets meet at one exact vertex there, "
@@ -602,7 +602,9 @@ if _IN_BLENDER:
                         refine=self.refine,
                         exact_nodes=(self.exact_nodes
                                      or self.coloring != 'NONE'),
-                        check_pieces=self.check_pieces, **extra)
+                        check_pieces=self.check_pieces,
+                        with_pieces=self.coloring != 'NONE',
+                        with_curves=self.real_curves, **extra)
                 except Exception as exc:          # pragma: no cover
                     # the analysis is an enhancement; never lose the
                     # surface itself to it

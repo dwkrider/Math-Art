@@ -2561,7 +2561,8 @@ def _in_region(P, shape, r, margin=0.0):
 
 def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
                              fold=3, refine=1, exact_nodes=True,
-                             check_pieces=False, **params):
+                             check_pieces=False, with_pieces=True,
+                             with_curves=True, **params):
     """`build_algebraic` plus everything the singular-point engine adds.
 
     Returns a dict, all geometry in the same fitted, scaled frame as the
@@ -2588,6 +2589,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
     (V, T, P, codes, apex, ncurve, lab, cls, open_, real_curves,
      missing, info) = _analysed_core(kind, res, mu, clip, fold, refine,
                                      bool(exact_nodes), bool(check_pieces),
+                                     bool(with_pieces), bool(with_curves),
                                      **params)
     types = [SINGULAR_TYPES[int(c)] for c in codes]
     V, c, f = _fit_cube(V)
@@ -2611,9 +2613,9 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=1)
+@_geom_cache.memoise(version=2)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
-                   check_pieces, **params):
+                   check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)
@@ -2631,7 +2633,11 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
         for i, a in zip(sharp, ap):
             apex[i] = a
     # pieces: edge-connected, so sheets meeting only at an apex separate
-    lab = sp_mod.pieces(T) if len(T) else np.zeros(0, np.int64)
+    # Pieces and real curves are only for colouring and drawing; the
+    # default (Exact Nodes alone) skips them, as they cost more than the
+    # node rebuild itself on a million-triangle mesh.
+    lab = (sp_mod.pieces(T) if len(T) and with_pieces
+           else np.zeros(0, np.int64))
     npc = int(lab.max()) + 1 if len(lab) else 0
     tol = 1e-6 * r
     if shape == 'BALL':
@@ -2644,7 +2650,8 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
         np.logical_or.at(open_, lab, tri_open)
     cls, _area = (sp_mod.piece_classes(V, T, lab, open_) if npc
                   else (np.zeros(0, int), None))
-    real_curves = sp_mod.axis_real_curves(field, r, shape)
+    real_curves = (sp_mod.axis_real_curves(field, r, shape)
+                   if with_curves else [])
     if shape == 'BALL':
         real_curves = [_clip_segment_to_ball(s, r) for s in real_curves]
         real_curves = [s for s in real_curves if s is not None]
