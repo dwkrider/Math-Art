@@ -25,6 +25,8 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 # should show what you get when you click the entry -- so only the ones
 # whose defaults under-sell them are listed.
 PARAMS = {
+    # fewer, larger regions so the crosses read at icon size
+    "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
     # The hero is a relief panel (built by SETUP) cut into stacked
     # contour layers along Z -- the topographic model.  Dowels off so no
     # holes clutter the layers, assembled (explode 0) so it reads as the
@@ -434,7 +436,7 @@ PLAN_VIEW = {
     "mesh.spiral_tiling_add", "mesh.fractal_tiling_add",
     "mesh.spidron_rosette_add",
     "mesh.fractal_reptile_add", "mesh.islamic_pattern_add",
-    "mesh.celtic_knot_2d_add",
+    "mesh.celtic_knot_2d_add", "mesh.hitomezashi_add",
     "mesh.knot_carpet_add", "mesh.hyperbolic_tiling_add",
     # circle packings, conformal tilings and limit sets are all drawn
     # in the plane; at three-quarters they foreshorten into ellipses

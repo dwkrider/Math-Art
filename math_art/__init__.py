@@ -101,6 +101,7 @@ _MODULE_NAMES = [
     'algebraic_surface_generator',
     'calabi_yau_generator',
     'complex_landscape_generator',
+    'hitomezashi_generator',
     'invariant_manifold_generator',
     'spacefill_generator',
     'soft_cell_generator',
