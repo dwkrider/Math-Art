@@ -95,6 +95,10 @@
 #   S^3", Ann. of Math. 92 (1970), 335-374; named for Sue Goodman
 #   and Daniel Asimov (cf. G. Francis, "A Topological Picturebook",
 #   Springer 1987).
+# - Lawson surfaces: the same paper's tau_{m,k} family, a minimal torus
+#   or Klein bottle in S^3 for every coprime pair of windings; the Mobius
+#   halves are the surfaces of Shiying Dong's crocheted pieces (JMM 2027
+#   Art Exhibition, "Twisted Infinity", tau = 5/2).
 # - Morin's surface: Bernard Morin (1933-2018); B. Morin and J.-P. Petit
 #   on turning a sphere inside out.  Parametrization by Francois Apery,
 #   "Models of the Real Projective Plane" (Vieweg, 1987), p. 104; via
@@ -156,7 +160,7 @@ try:
                                    build_mobius_band,
                                    build_nonorientable,
                                    build_klein_figure8, build_roman,
-                                   build_sudanese_mobius,
+                                   build_sudanese_mobius, build_lawson,
                                    build_twist_strip, edge_face_counts,
                                    winding_conflict_edges,
                                    subdivide_flags,
@@ -172,7 +176,7 @@ except ImportError:  # flat import outside the package
                                   build_mobius_band,
                                   build_nonorientable,
                                   build_klein_figure8, build_roman,
-                                  build_sudanese_mobius,
+                                  build_sudanese_mobius, build_lawson,
                                   build_twist_strip, edge_face_counts,
                                   winding_conflict_edges,
                                   subdivide_flags,
@@ -315,6 +319,11 @@ PRESET_ITEMS = [
     ('SUDANESE', "Sudanese Mobius Band",
      "Lawson's minimal Mobius band in S^3, stereographically "
      "projected to R^3 (embedded, round boundary circle)"),
+    ('LAWSON', "Lawson Surface",
+     "Lawson's minimal surfaces in the 3-sphere: two windings, one "
+     "Klein bottle or torus for every coprime pair, and the Mobius "
+     "band that is half of each Klein bottle; stereographically "
+     "projected to R^3"),
     ('CROSSCAP', "Cross-Cap",
      "Standard cross-cap immersion of the projective plane"),
     ('ROMAN', "Roman Surface",
@@ -354,7 +363,8 @@ PRESET_ITEMS = [
      "Solid closed strip with n half-twists; n = 1 is a Mobius band"),
 ]
 
-_IMMERSIONS = {'KLEIN', 'KLEIN8', 'MOBIUS', 'SUDANESE', 'CROSSCAP',
+_IMMERSIONS = {'KLEIN', 'KLEIN8', 'MOBIUS', 'SUDANESE', 'LAWSON',
+               'CROSSCAP',
                'ROMAN', 'BOY',
                'MORIN',
                'STEINER'}
@@ -621,6 +631,28 @@ if _IN_BLENDER:
         ridge: BoolProperty(
             name="Center Ridge", default=False,
             description="Raised ridge along the strip center line")
+        lawson_m: IntProperty(
+            name="First Winding", default=3, min=1, max=12,
+            description="Lawson surface: turns made in the first "
+                        "coordinate plane of the 3-sphere per circuit. "
+                        "Must share no factor with the second winding")
+        lawson_k: IntProperty(
+            name="Second Winding", default=2, min=1, max=12,
+            description="Lawson surface: turns made in the second "
+                        "coordinate plane. If either winding is even the "
+                        "surface is a Klein bottle; if both are odd it "
+                        "is a torus")
+        lawson_half: BoolProperty(
+            name="Half (Mobius Band)", default=False,
+            description="Lawson surface: keep only the half of a Klein "
+                        "bottle that closes up on its own -- a minimal "
+                        "Mobius band. Tori have no such half")
+        lawson_puncture: BoolProperty(
+            name="Pole on Surface", default=False,
+            description="Lawson surface: project from a point of the "
+                        "surface itself, which goes to infinity and "
+                        "leaves a puncture, instead of from the point of "
+                        "the 3-sphere farthest from it")
         scale: FloatProperty(name="Scale", default=1.0, min=0.01,
                              max=100.0,
                              description="Overall size of the result")
@@ -668,6 +700,25 @@ if _IN_BLENDER:
             elif p == 'SUDANESE':
                 V, F = build_sudanese_mobius(self.res_u, self.res_v)
                 name = "Sudanese Mobius Band"
+            elif p == 'LAWSON':
+                m, k = self.lawson_m, self.lawson_k
+                if math.gcd(m, k) != 1:
+                    self.report({'ERROR'},
+                                f"Windings {m} and {k} share a factor; "
+                                f"Lawson's family needs coprime pairs")
+                    return {'CANCELLED'}
+                if self.lawson_half and (m % 2 == 1 and k % 2 == 1):
+                    self.report({'WARNING'},
+                                "Both windings are odd, so the surface is "
+                                "a torus and has no Mobius half")
+                # finer sampling along the windings as they grow
+                nu = self.res_u * max(1, (max(m, k) + 1) // 2)
+                V, F, kind = build_lawson(m, k, nu, self.res_v,
+                                          half=self.lawson_half,
+                                          puncture=self.lawson_puncture)
+                label = {'KLEIN': "Klein Bottle", 'TORUS': "Torus",
+                         'MOBIUS': "Mobius Band"}[kind]
+                name = f"Lawson {label} ({m},{k})"
             elif p == 'CROSSCAP':
                 V, F = build_crosscap(self.res_u, self.res_v)
                 name = "Cross-Cap"
@@ -898,6 +949,11 @@ if _IN_BLENDER:
                             lay.prop(self, k)
                 if p == 'MOBIUS':
                     lay.prop(self, 'strip_width')
+                if p == 'LAWSON':
+                    lay.prop(self, 'lawson_m')
+                    lay.prop(self, 'lawson_k')
+                    lay.prop(self, 'lawson_half')
+                    lay.prop(self, 'lawson_puncture')
                 if p == 'STEINER':
                     lay.prop(self, 'steiner_angle')
                 if p == 'MORIN':
