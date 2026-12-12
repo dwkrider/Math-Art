@@ -840,7 +840,7 @@ def _directed_boundary(T):
 _FRAGMENT_TRIS = 64
 
 
-def sharpen_points(verts, tris, points, cell):
+def sharpen_points(verts, tris, points, cell, loops=None, reach=None):
     """Rebuild the mesh around each singular point as one exact apex.
 
     The extractor truncates a cone about one fine cell short of its
@@ -854,7 +854,22 @@ def sharpen_points(verts, tris, points, cell):
     sheet hyperboloid) wider than that radius, perhaps with a loose
     fragment inside it. Removing triangles then opens no hole at all.
     Such points are retried with a growing radius until the neck is
-    cut."""
+    cut.
+
+    A neck can also fool the test the other way: a ball that clips just
+    one side of it opens a hole, the hole is fanned, and the apex looks
+    rebuilt while the neck still joins the two sheets around it.
+    `loops` gives each point the number of separate openings a true cut
+    leaves -- 2 for a node, whose two nappes each open their own loop --
+    and a pass that opens fewer counts as a failure and is retried
+    wider.  A point that never reaches its count falls back to the
+    single-opening rule, so it still gets an apex.
+
+    A FLAT cone defeats any fixed radius: its two nappes stay within a
+    cell of each other far from the apex, and the extractor joins them
+    into one sheet out there.  `reach` gives each point the smallest
+    radius, in cells, at which its nappes are far enough apart to have
+    been resolved (see `cone_reach`); passes start there."""
     # All points in one pass: a per-point rescan of the whole mesh is
     # O(points x mesh) and took minutes on the 300-node decic.
     V = np.asarray(verts, float)
@@ -863,15 +878,33 @@ def sharpen_points(verts, tris, points, cell):
     apex = np.full(len(P), -1, np.int64)
     if len(T) == 0 or len(P) == 0:
         return V, T, [-1] * len(P)
+    need = (np.ones(len(P), np.int64) if loops is None
+            else np.asarray(loops, np.int64).reshape(-1))
+    base = (np.zeros(len(P)) if reach is None
+            else np.asarray(reach, float).reshape(-1).copy())
+    # never reach past half way to the next point: that ball would
+    # swallow its neighbour's rebuild
+    if len(P) > 1 and base.any():
+        for i in np.nonzero(base > 0)[0]:
+            d = np.linalg.norm(P - P[i], axis=1)
+            d[i] = np.inf
+            base[i] = min(base[i], 0.45 * d.min() / cell)
     todo = np.arange(len(P))
-    for scale in (1.75, 2.5, 3.5, 5.0):
+    # the strict passes, then -- for whatever they leave -- the plain
+    # rule again: one opening is enough, at the bare radius
+    steps = [(s, True) for s in (1.75, 2.5, 3.5, 5.0)] +             [(s, False) for s in (1.75, 2.5, 3.5, 5.0)]
+    for step, (scale, strict) in enumerate(steps):
         if len(todo) == 0:
             break
-        V, T, got = _sharpen_pass(V, T, P[todo], scale * cell)
+        if not strict:
+            need[todo] = 1
+        rho = (np.maximum(scale, base[todo]) if strict
+               else np.full(len(todo), scale)) * cell
+        V, T, got = _sharpen_pass(V, T, P[todo], rho, need[todo])
         # An apex fanned only onto a remnant of a loose fragment -- the
         # neck itself still intact -- sits on nothing but tiny pieces.
         # Discard those pieces and retry the point wider.
-        if (got >= 0).any() and scale < 5.0:
+        if (got >= 0).any() and step < len(steps) - 1:
             lab = pieces(T)
             cnt = np.bincount(lab)
             # the largest piece each new apex touches
@@ -920,23 +953,28 @@ def sharpen_points(verts, tris, points, cell):
 def _near(V, P, r):
     """For each point of P: (indices of V within the x-slab |dx| <= r,
     their distances).  Sorting on x once and slicing a slab per point
-    keeps a few hundred points against a million vertices cheap."""
+    keeps a few hundred points against a million vertices cheap.  `r`
+    is one radius or one per point."""
     order = np.argsort(V[:, 0], kind='stable')
     xs = V[order, 0]
-    for p in P:
+    rr = np.broadcast_to(np.asarray(r, float), (len(P),))
+    for p, r in zip(P, rr):
         lo, hi = np.searchsorted(xs, [p[0] - r, p[0] + r + 1e-300])
         idx = order[lo:hi]
         yield idx, np.linalg.norm(V[idx] - p[None, :], axis=1)
 
 
-def _sharpen_pass(V, T, P, rho):
+def _sharpen_pass(V, T, P, rho, need=None):
     """One fixed-radius pass of `sharpen_points` over every point in P.
-    Vertex indices of V are preserved (apices are appended)."""
+    A point succeeds when its removed triangles leave at least need[i]
+    separate openings.  Vertex indices of V are preserved (apices are
+    appended)."""
     # The nearest point within rho owns each vertex; -1 for none.
     owner = np.full(len(V), -1, np.int64)
     best = np.full(len(V), np.inf)
+    rho = np.broadcast_to(np.asarray(rho, float), (len(P),))
     for i, (idx, dv) in enumerate(_near(V, P, rho)):
-        hit = (dv <= rho) & (dv < best[idx])
+        hit = (dv <= rho[i]) & (dv < best[idx])
         owner[idx[hit]] = i
         best[idx[hit]] = dv[hit]
     apex = np.full(len(P), -1, np.int64)
@@ -964,6 +1002,13 @@ def _sharpen_pass(V, T, P, rho):
     # next, wider pass (they may be the loose fragment inside a neck,
     # which that pass removes along with the neck)
     used = np.unique(k)
+    if need is not None and len(used):
+        nl = _opening_loops(opened, k, len(P))
+        short = nl < np.asarray(need)
+        if short[used].any():
+            keep_e = ~short[k]
+            opened, k = opened[keep_e], k[keep_e]
+            used = np.unique(k)
     failed = np.setdiff1d(np.arange(len(P)), used)
     if len(failed):
         restore = drop & np.isin(tri_owner, failed)
@@ -978,8 +1023,61 @@ def _sharpen_pass(V, T, P, rho):
         fans = [np.column_stack([opened[:, 1], opened[:, 0], slot[k]])]
     T = np.vstack([T_keep] + fans)
     return V, T, apex
-    apex = [int(remap[a]) if a >= 0 else -1 for a in apex]
-    return V, T, apex
+
+
+def cone_reach(field, degree, P, lo=1.75, hi=10.0, gap=2.0):
+    """For each node, the distance in cells at which its two nappes
+    are `gap` cells apart, clamped to [lo, hi].  At a node the surface
+    is the cone sum(lam_i u_i^2) = 0; along the widest-opening direction
+    the nappes make an angle t with tan(t/2) = sqrt(m / a), where a is
+    the eigenvalue of lone sign and m the smaller of the other two, so
+    at distance d they are about 2 d sin(t/2) apart."""
+    P = np.asarray(P, float).reshape(-1, 3)
+    out = np.full(len(P), lo)
+    if len(P) == 0:
+        return out
+    _F, _G, H, _s = taylor2(field, P.astype(complex), degree)
+    for i in range(len(P)):
+        ev = np.linalg.eigvalsh(0.5 * (H[i].real + H[i].real.T))
+        sg = np.sign(ev)
+        if abs(sg.sum()) != 1 or np.any(sg == 0):
+            continue                    # not a real double cone
+        lone = ev[sg != np.sign(sg.sum())][0]
+        m = np.abs(ev[sg == np.sign(sg.sum())]).min()
+        sep = 2.0 * np.sin(np.arctan(np.sqrt(m / abs(lone))))
+        out[i] = np.clip(gap / max(sep, 1e-12), lo, hi)
+    return out
+
+
+def _opening_loops(edges, owner, npts):
+    """Number of separate openings (vertex-connected groups of opened
+    edges) belonging to each of `npts` points."""
+    out = np.zeros(npts, np.int64)
+    if len(edges) == 0:
+        return out
+    # a vertex is a node of point k's opening graph: key it by (k, v)
+    keys, inv = np.unique(np.column_stack([np.repeat(owner, 2),
+                                           edges.reshape(-1)]),
+                          axis=0, return_inverse=True)
+    inv = inv.reshape(-1, 2)
+    a, b = inv[:, 0], inv[:, 1]
+    parent = np.arange(len(keys))
+    while True:
+        ra, rb = parent[a], parent[b]
+        diff = ra != rb
+        if not diff.any():
+            break
+        lo = np.minimum(ra[diff], rb[diff])
+        hi = np.maximum(ra[diff], rb[diff])
+        np.minimum.at(parent, hi, lo)
+        while True:
+            nxt = parent[parent]
+            if np.array_equal(nxt, parent):
+                break
+            parent = nxt
+    roots = np.unique(parent)
+    np.add.at(out, keys[roots, 0], 1)
+    return out
 
 
 def _compact_with_map(V, T):
@@ -1149,6 +1247,22 @@ def _selftest():
     check("Taylor gradient and Hessian exact",
           np.abs(G[0] - Gx).max() < 1e-10 and np.abs(H[0] - Hx).max()
           < 1e-9)
+
+    # Cut radius for a node: a right cone needs none beyond the default;
+    # a flat one (nappes 11 degrees apart) must be cut ~10 cells out
+    o = np.zeros((1, 3))
+    rr = cone_reach(lambda x, y, z: x * x + y * y - z * z, 2, o)
+    rf = cone_reach(lambda x, y, z: x * x + y * y - 100 * z * z, 2, o,
+                    hi=50.0)
+    check("cone reach: right cone at the floor, flat cone wide",
+          rr[0] == 1.75 and abs(rf[0] - 2.0 / (2 * np.sin(
+              np.arctan(0.1)))) < 1e-6, "%.2f %.2f" % (rr[0], rf[0]))
+    # openings are counted per point: point 0 two loops, point 1 one
+    tri_a = np.array([[0, 1], [1, 2], [2, 0]])
+    loops = _opening_loops(np.vstack([tri_a, tri_a + 3, tri_a + 6]),
+                           np.array([0] * 6 + [1] * 3), 2)
+    check("opening loops counted per point", list(loops) == [2, 1],
+          str(list(loops)))
 
     # Cayley's nodal cubic: exactly four real nodes
     cay = lambda x, y, z: (4 * (x * x + y * y + z * z) + 16 * x * y * z

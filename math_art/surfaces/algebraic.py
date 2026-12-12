@@ -2636,7 +2636,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=2)
+@_geom_cache.memoise(version=3)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
@@ -2652,7 +2652,24 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
     apex = [-1] * len(P)
     if exact_nodes and len(P) and len(T):
         sharp = [i for i, t in enumerate(types) if t != 'isolated']
-        V, T, ap = sp_mod.sharpen_points(V, T, P[sharp], cell)
+        # A node is a double cone: cutting it opens one loop per nappe.
+        # Near the clip rim one nappe may be clipped away, so ask less.
+        if shape == 'BALL':
+            gap = r - np.linalg.norm(P[sharp], axis=1)
+        else:
+            gap = r - np.abs(P[sharp]).max(axis=1) if len(sharp) \
+                else np.zeros(0)
+        loops = [2 if types[i] == 'node' and g > 6.0 * cell else 1
+                 for i, g in zip(sharp, gap)]
+        # ... and a flat cone must be cut far enough out that the mesher
+        # had its two nappes apart
+        node_i = [k for k, i in enumerate(sharp) if types[i] == 'node']
+        reach = np.zeros(len(sharp))
+        if node_i:
+            reach[node_i] = sp_mod.cone_reach(
+                field, int(info[0]), P[[sharp[k] for k in node_i]])
+        V, T, ap = sp_mod.sharpen_points(V, T, P[sharp], cell, loops,
+                                         reach)
         for i, a in zip(sharp, ap):
             apex[i] = a
     # pieces: edge-connected, so sheets meeting only at an apex separate
