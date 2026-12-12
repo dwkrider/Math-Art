@@ -800,12 +800,19 @@ def sharpen_points(verts, tris, points, cell):
         if (got >= 0).any() and scale < 5.0:
             lab = pieces(T)
             cnt = np.bincount(lab)
+            # the largest piece each new apex touches
+            js = np.where(got >= 0)[0]
+            slot = np.full(len(V), -1, np.int64)
+            slot[got[js]] = np.arange(len(js))
+            corner = slot[T.ravel()]
+            at = corner >= 0
+            tri_piece = np.repeat(lab, 3)[at]
+            biggest = np.zeros(len(js), np.int64)
+            np.maximum.at(biggest, corner[at], cnt[tri_piece])
+            bad = biggest < _FRAGMENT_TRIS
             junk = np.zeros(len(cnt), bool)
-            for j in np.where(got >= 0)[0]:
-                on = np.unique(lab[(T == got[j]).any(axis=1)])
-                if cnt[on].max() < _FRAGMENT_TRIS:
-                    junk[on] = True
-                    got[j] = -1
+            junk[tri_piece[bad[corner[at]]]] = True
+            got[js[bad]] = -1
             T = T[~junk[lab]]
         apex[todo] = got
         todo = todo[got < 0]
@@ -823,8 +830,8 @@ def sharpen_points(verts, tris, points, cell):
                 hit = np.isin(T, ap).any(axis=1)
                 has_apex[np.unique(lab[hit])] = True
             dist = np.full(len(V), np.inf)
-            for p in P:
-                dist = np.minimum(dist, np.linalg.norm(V - p, axis=1))
+            for idx, dv in _near(V, P, 6.0 * cell):
+                dist[idx] = np.minimum(dist[idx], dv)
             far = np.zeros(len(cnt), bool)
             np.logical_or.at(far, np.repeat(lab, 3),
                              dist[T.ravel()] > 6.0 * cell)
@@ -836,17 +843,28 @@ def sharpen_points(verts, tris, points, cell):
     return V, T, apex
 
 
+def _near(V, P, r):
+    """For each point of P: (indices of V within the x-slab |dx| <= r,
+    their distances).  Sorting on x once and slicing a slab per point
+    keeps a few hundred points against a million vertices cheap."""
+    order = np.argsort(V[:, 0], kind='stable')
+    xs = V[order, 0]
+    for p in P:
+        lo, hi = np.searchsorted(xs, [p[0] - r, p[0] + r + 1e-300])
+        idx = order[lo:hi]
+        yield idx, np.linalg.norm(V[idx] - p[None, :], axis=1)
+
+
 def _sharpen_pass(V, T, P, rho):
     """One fixed-radius pass of `sharpen_points` over every point in P.
     Vertex indices of V are preserved (apices are appended)."""
     # The nearest point within rho owns each vertex; -1 for none.
     owner = np.full(len(V), -1, np.int64)
     best = np.full(len(V), np.inf)
-    for i, p in enumerate(P):
-        dv = np.linalg.norm(V - p[None, :], axis=1)
-        hit = (dv <= rho) & (dv < best)
-        owner[hit] = i
-        best[hit] = dv[hit]
+    for i, (idx, dv) in enumerate(_near(V, P, rho)):
+        hit = (dv <= rho) & (dv < best[idx])
+        owner[idx[hit]] = i
+        best[idx[hit]] = dv[hit]
     apex = np.full(len(P), -1, np.int64)
     tri_owner = owner[T].max(axis=1)
     drop = tri_owner >= 0
@@ -901,29 +919,40 @@ def pieces(tris):
     """Label triangles by edge-connected piece.  Sheets that meet only at
     a vertex -- the two nappes of a rebuilt node -- are separate pieces,
     exactly as the surface minus its singular points is."""
-    T = np.asarray(tris, np.int64)
+    T = np.asarray(tris, np.int64).reshape(-1, 3)
     n = len(T)
-    parent = np.arange(n)
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
+    if n == 0:
+        return np.zeros(0, np.int64)
     E = np.concatenate([np.sort(T[:, [0, 1]], axis=1),
                         np.sort(T[:, [1, 2]], axis=1),
                         np.sort(T[:, [2, 0]], axis=1)])
     owner = np.concatenate([np.arange(n)] * 3)
-    order = np.lexsort((E[:, 1], E[:, 0]))
-    E, owner = E[order], owner[order]
-    same = np.all(E[1:] == E[:-1], axis=1)
-    for k in np.nonzero(same)[0]:
-        a, b = find(owner[k]), find(owner[k + 1])
-        if a != b:
-            parent[max(a, b)] = min(a, b)
-    roots = np.array([find(i) for i in range(n)])
-    _u, lab = np.unique(roots, return_inverse=True)
-    return lab
+    m = int(T.max()) + 1
+    key = E[:, 0] * m + E[:, 1]
+    order = np.argsort(key, kind='stable')
+    key, owner = key[order], owner[order]
+    same = np.nonzero(key[1:] == key[:-1])[0]
+    a, b = owner[same], owner[same + 1]
+    # Vectorised union-find: hook each pair's larger root under the
+    # smaller, then compress paths by pointer jumping, until no pair
+    # spans two roots.  A Python union-find here took seconds per call
+    # on a million-triangle mesh.
+    parent = np.arange(n)
+    while True:
+        ra, rb = parent[a], parent[b]
+        diff = ra != rb
+        if not diff.any():
+            break
+        lo = np.minimum(ra[diff], rb[diff])
+        hi = np.maximum(ra[diff], rb[diff])
+        np.minimum.at(parent, hi, lo)
+        while True:
+            nxt = parent[parent]
+            if np.array_equal(nxt, parent):
+                break
+            parent = nxt
+    _u, lab = np.unique(parent, return_inverse=True)
+    return lab.reshape(-1)
 
 
 def piece_classes(verts, tris, labels, touches, rel=0.03):

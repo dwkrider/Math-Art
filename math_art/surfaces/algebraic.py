@@ -2585,6 +2585,35 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
       info               dict: degree, paths, stalled, supported,
                          pieces_checked, witness_stalled
     """
+    (V, T, P, codes, apex, ncurve, lab, cls, open_, real_curves,
+     missing, info) = _analysed_core(kind, res, mu, clip, fold, refine,
+                                     bool(exact_nodes), bool(check_pieces),
+                                     **params)
+    types = [SINGULAR_TYPES[int(c)] for c in codes]
+    V, c, f = _fit_cube(V)
+    s = float(scale)
+    tf = lambda X: (np.asarray(X, float).reshape(-1, 3) - c) * f * s
+    return {
+        'verts': V * s, 'tris': T,
+        'singular': tf(P), 'singular_types': types,
+        'apex': [int(a) for a in apex],
+        'singular_curves': int(ncurve),
+        'pieces': lab, 'piece_class': cls, 'piece_open': open_,
+        'real_curves': [tf(seg) for seg in real_curves],
+        'missing': tf(missing),
+        'info': {'degree': int(info[0]), 'paths': int(info[1]),
+                 'stalled': int(info[2]), 'supported': bool(info[3]),
+                 'pieces_checked': bool(info[4]),
+                 'witness_stalled': int(info[5])},
+    }
+
+
+# The analysed mesh in the preset's own frame, as a tuple of arrays so
+# the geometry cache can keep it on disk: a repeat of the same surface
+# and settings, in this session or a later one, is a load, not a solve.
+@_geom_cache.memoise(version=1)
+def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
+                   check_pieces, **params):
     sp_mod = _singular()
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)
@@ -2629,20 +2658,14 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
             W = np.vstack([W, P]) if len(P) else W
             missing = sp_mod.missing_witnesses(W, V, 3.0 * cell)
     # carry everything into the fitted frame
-    V, c, f = _fit_cube(V)
-    s = float(scale)
-    tf = lambda X: (np.asarray(X, float).reshape(-1, 3) - c) * f * s
-    return {
-        'verts': V * s, 'tris': T,
-        'singular': tf(P), 'singular_types': types, 'apex': apex,
-        'singular_curves': int(len(curve_pts)),
-        'pieces': lab, 'piece_class': cls, 'piece_open': open_,
-        'real_curves': [tf(seg) for seg in real_curves],
-        'missing': tf(missing),
-        'info': {'degree': int(info[0]), 'paths': int(info[1]),
-                 'stalled': int(info[2]), 'supported': bool(info[3]),
-                 'pieces_checked': checked, 'witness_stalled': wstall},
-    }
+    rc = (np.array(real_curves, float).reshape(-1, 2, 3)
+          if len(real_curves) else np.zeros((0, 2, 3)))
+    return (V, T, P, codes, np.asarray(apex, np.int64), int(len(curve_pts)),
+            lab, np.asarray(cls, np.int64), open_, rc,
+            np.asarray(missing, float).reshape(-1, 3),
+            np.array([int(info[0]), int(info[1]), int(info[2]),
+                      int(info[3]), int(checked), int(wstall)], np.int64))
+
 
 
 def _clip_segment_to_ball(seg, r):
