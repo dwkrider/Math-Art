@@ -12,8 +12,10 @@ changed since the bake simply stops matching.  Re-run this after
 editing any preset's equation, clip region or declared defaults; the
 algebraic self-test names the presets whose entries are stale.
 
-The fingerprint tracks the EQUATIONS, not the solver: after changing
-surfaces/singular_points.py, re-bake with --all.
+The table is also stamped with a fingerprint of the solver's code
+(surfaces/singular_points.py and the _solve_singular driver).  After a
+solver change every entry counts as stale -- the self-test fails and a
+plain run of this script re-solves them all.
 
 Baking also lifts the interactive path budget: presets too slow to
 solve inside Blender (degree 12 and up, to the solver's own ceiling)
@@ -45,6 +47,10 @@ def main():
     args = ap.parse_args()
     geom_cache.configure(enable=False)
 
+    baked = A.baked_analyses()           # loads the table and its stamp
+    same_solver = A._baked_solver == A.solver_fingerprint()
+    if baked and not same_solver:
+        print('solver changed since the last bake: re-solving everything')
     old = {}
     for fp, (kind, P, C, Q, I) in A.baked_analyses().items():
         old[kind] = (fp, (P, C, Q, I))
@@ -60,13 +66,13 @@ def main():
         if (deg - 1) ** 3 > S.MAX_PATHS:
             skipped.append('%s (degree %d)' % (kind, deg))
             continue
-        current = kind in old and old[kind][0] == fp
+        current = same_solver and kind in old and old[kind][0] == fp
         wanted = not args.presets or kind in args.presets
         if current and not (args.all and wanted):
             entries.append((kind, fp, old[kind][1]))
         elif wanted:
             todo.append((kind, fp, mu, fold, params, deg))
-        elif kind in old:
+        elif kind in old and same_solver:
             entries.append((kind, old[kind][0], old[kind][1]))
 
     print('%d current, %d to solve, %d beyond the solver'

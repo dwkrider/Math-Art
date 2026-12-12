@@ -2393,11 +2393,27 @@ ANALYSIS_MAX_PATHS = 1000
 #     because the bake used the same rounded value;
 #   * an edited equation no longer matches, so it is solved live, and
 #     the self-test names the stale preset instead of serving old nodes.
+# The table is also stamped with a fingerprint of the SOLVER's source.
+# A changed solver does not stop entries matching -- they are still
+# served -- but the self-test reports every entry stale until the
+# table is re-baked, so a solver fix cannot ship with old answers.
 # ----------------------------------------------------------------------
 
 _BAKED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'data', 'singular_points.npz')
 _baked = None
+_baked_solver = ''
+
+
+def solver_fingerprint():
+    """Digest of the code that produces an analysis: singular_points.py
+    and the _solve_singular driver (line endings normalised, so a
+    checkout's CRLF conversion does not count as a change)."""
+    import inspect
+    with open(_singular().__file__, 'rb') as fh:
+        src = fh.read()
+    src += inspect.getsource(_solve_singular).encode('utf-8')
+    return hashlib.sha1(src.replace(b'\r\n', b'\n')).hexdigest()[:20]
 
 
 def field_fingerprint(kind, mu=1.3, fold=3, **params):
@@ -2432,11 +2448,13 @@ def operator_defaults(kind):
 
 def baked_analyses():
     """{fingerprint: (kind, points, codes, curve points, info)}."""
-    global _baked
+    global _baked, _baked_solver
     if _baked is None:
-        _baked = {}
+        _baked, _baked_solver = {}, ''
         try:
             with np.load(_BAKED_FILE, allow_pickle=False) as z:
+                if 'solver' in z.files:
+                    _baked_solver = str(z['solver'])
                 po, co = z['p_off'], z['c_off']
                 for i, fp in enumerate(z['fp']):
                     _baked[str(fp)] = (
@@ -2472,16 +2490,21 @@ def write_baked(entries, path=None):
             curves=np.concatenate(crv) if crv else np.zeros((0, 3)),
             info=np.array(info, np.int64).reshape(-1, 4),
             p_off=np.array(p_off, np.int64),
-            c_off=np.array(c_off, np.int64))
+            c_off=np.array(c_off, np.int64),
+            solver=np.array(solver_fingerprint()))
     global _baked
     _baked = None
 
 
 def stale_baked():
     """Polynomial presets the solver can handle whose baked entry is
-    missing or no longer matches the field: ([missing], [stale])."""
+    missing or no longer matches the field: ([missing], [stale]).
+    Every entry is stale when the table was baked by another version
+    of the solver."""
     sp_mod = _singular()
     have = {v[0]: fp for fp, v in baked_analyses().items()}
+    if _baked_solver != solver_fingerprint():
+        have = {k: None for k in have}
     missing, stale = [], []
     for kind in PRESETS:
         mu, fold, params = operator_defaults(kind)
