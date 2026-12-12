@@ -749,10 +749,21 @@ def _compact(V, T):
 
 
 def _directed_boundary(T):
-    """Directed edges whose reverse is absent (open edges)."""
+    """Directed edges whose reverse is absent (open edges), as an (E,2)
+    array."""
+    T = np.asarray(T, np.int64).reshape(-1, 3)
     E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
-    keyset = set(map(tuple, E))
-    return [tuple(e) for e in E if (e[1], e[0]) not in keyset]
+    if len(E) == 0:
+        return E
+    m = int(E.max()) + 1
+    fwd = E[:, 0] * m + E[:, 1]
+    rev = E[:, 1] * m + E[:, 0]
+    return E[~np.isin(rev, fwd)]
+
+
+# A piece this small next to a singular point is an extraction fragment,
+# not a sheet of the surface (a real piece scales with the resolution).
+_FRAGMENT_TRIS = 64
 
 
 def sharpen_points(verts, tris, points, cell):
@@ -763,35 +774,118 @@ def sharpen_points(verts, tris, points, cell):
     is removed and each opening that leaves is fanned to a single new
     vertex AT the point, so the sheets meet exactly there (a non-
     manifold vertex, as on the true surface).  Returns (verts, tris,
-    apex vertex indices, -1 where a point could not be rebuilt)."""
+    apex vertex indices, -1 where a point could not be rebuilt).
+
+    Sometimes the extractor resolves a node as a narrow NECK (a one-
+    sheet hyperboloid) wider than that radius, perhaps with a loose
+    fragment inside it. Removing triangles then opens no hole at all.
+    Such points are retried with a growing radius until the neck is
+    cut."""
+    # All points in one pass: a per-point rescan of the whole mesh is
+    # O(points x mesh) and took minutes on the 300-node decic.
     V = np.asarray(verts, float)
-    T = np.asarray(tris, np.int64)
-    apex = []
-    rho = 1.75 * cell
-    for p in np.asarray(points, float).reshape(-1, 3):
-        if len(T) == 0:
-            apex.append(-1)
-            continue
-        dv = np.linalg.norm(V - p[None, :], axis=1)
-        near = dv <= rho
-        if not near.any():
-            apex.append(-1)
-            continue
-        before = set(_directed_boundary(T))
-        drop = near[T].any(axis=1)
-        T_keep = T[~drop]
-        opened = [e for e in _directed_boundary(T_keep)
-                  if e not in before and dv[e[0]] <= 4 * rho
-                  and dv[e[1]] <= 4 * rho]
-        if not opened:
-            apex.append(-1)
-            continue
-        ia = len(V)
-        V = np.vstack([V, p[None, :]])
-        fan = np.array([(b, a, ia) for a, b in opened], np.int64)
-        T = np.vstack([T_keep, fan])
-        apex.append(ia)
+    T = np.asarray(tris, np.int64).reshape(-1, 3)
+    P = np.asarray(points, float).reshape(-1, 3)
+    apex = np.full(len(P), -1, np.int64)
+    if len(T) == 0 or len(P) == 0:
+        return V, T, [-1] * len(P)
+    todo = np.arange(len(P))
+    for scale in (1.75, 2.5, 3.5, 5.0):
+        if len(todo) == 0:
+            break
+        V, T, got = _sharpen_pass(V, T, P[todo], scale * cell)
+        # An apex fanned only onto a remnant of a loose fragment -- the
+        # neck itself still intact -- sits on nothing but tiny pieces.
+        # Discard those pieces and retry the point wider.
+        if (got >= 0).any() and scale < 5.0:
+            lab = pieces(T)
+            cnt = np.bincount(lab)
+            junk = np.zeros(len(cnt), bool)
+            for j in np.where(got >= 0)[0]:
+                on = np.unique(lab[(T == got[j]).any(axis=1)])
+                if cnt[on].max() < _FRAGMENT_TRIS:
+                    junk[on] = True
+                    got[j] = -1
+            T = T[~junk[lab]]
+        apex[todo] = got
+        todo = todo[got < 0]
+    # Loose fragments the extractor left inside a neck, but outside the
+    # radius that rebuilt it: small pieces with no apex, lying wholly
+    # near a point.
+    if len(T):
+        lab = pieces(T)
+        cnt = np.bincount(lab)
+        small = np.where(cnt < _FRAGMENT_TRIS)[0]
+        if len(small):
+            has_apex = np.zeros(len(cnt), bool)
+            ap = apex[apex >= 0]
+            if len(ap):
+                hit = np.isin(T, ap).any(axis=1)
+                has_apex[np.unique(lab[hit])] = True
+            dist = np.full(len(V), np.inf)
+            for p in P:
+                dist = np.minimum(dist, np.linalg.norm(V - p, axis=1))
+            far = np.zeros(len(cnt), bool)
+            np.logical_or.at(far, np.repeat(lab, 3),
+                             dist[T.ravel()] > 6.0 * cell)
+            junk = np.zeros(len(cnt), bool)
+            junk[small] = ~has_apex[small] & ~far[small]
+            T = T[~junk[lab]]
     V, T, remap = _compact_with_map(V, T)
+    apex = [int(remap[a]) if a >= 0 else -1 for a in apex]
+    return V, T, apex
+
+
+def _sharpen_pass(V, T, P, rho):
+    """One fixed-radius pass of `sharpen_points` over every point in P.
+    Vertex indices of V are preserved (apices are appended)."""
+    # The nearest point within rho owns each vertex; -1 for none.
+    owner = np.full(len(V), -1, np.int64)
+    best = np.full(len(V), np.inf)
+    for i, p in enumerate(P):
+        dv = np.linalg.norm(V - p[None, :], axis=1)
+        hit = (dv <= rho) & (dv < best)
+        owner[hit] = i
+        best[hit] = dv[hit]
+    apex = np.full(len(P), -1, np.int64)
+    tri_owner = owner[T].max(axis=1)
+    drop = tri_owner >= 0
+    if not drop.any():
+        return V, T, apex
+    # The opening is every kept edge whose reverse belongs to a removed
+    # triangle; that triangle's point is the one the edge is fanned to.
+    m = len(V)
+    Td, own_d = T[drop], tri_owner[drop]
+    Ed = np.concatenate([Td[:, [0, 1]], Td[:, [1, 2]], Td[:, [2, 0]]])
+    od = np.concatenate([own_d] * 3)
+    kd = Ed[:, 0] * m + Ed[:, 1]
+    order = np.argsort(kd)
+    kd, od = kd[order], od[order]
+    T_keep = T[~drop]
+    Ek = np.concatenate([T_keep[:, [0, 1]], T_keep[:, [1, 2]],
+                         T_keep[:, [2, 0]]])
+    rk = Ek[:, 1] * m + Ek[:, 0]
+    pos = np.clip(np.searchsorted(kd, rk), 0, max(len(kd) - 1, 0))
+    hit = (len(kd) > 0) & (kd[pos] == rk)
+    opened, k = Ek[hit], od[pos[hit]]
+    # a point whose removal opened nothing keeps its triangles for the
+    # next, wider pass (they may be the loose fragment inside a neck,
+    # which that pass removes along with the neck)
+    used = np.unique(k)
+    failed = np.setdiff1d(np.arange(len(P)), used)
+    if len(failed):
+        restore = drop & np.isin(tri_owner, failed)
+        T_keep = np.vstack([T_keep, T[restore]])
+    fans = []
+    if len(used):
+        ia0 = len(V)
+        V = np.vstack([V, P[used]])
+        slot = np.full(len(P), -1, np.int64)
+        slot[used] = ia0 + np.arange(len(used))
+        apex[used] = slot[used]
+        fans = [np.column_stack([opened[:, 1], opened[:, 0], slot[k]])]
+    T = np.vstack([T_keep] + fans)
+    return V, T, apex
     apex = [int(remap[a]) if a >= 0 else -1 for a in apex]
     return V, T, apex
 
