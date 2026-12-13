@@ -2636,7 +2636,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=3)
+@_geom_cache.memoise(version=4)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
@@ -2678,6 +2678,9 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
     # node rebuild itself on a million-triangle mesh.
     lab = (sp_mod.pieces(T) if len(T) and with_pieces
            else np.zeros(0, np.int64))
+    # slivers the mesher leaves along a singular curve are not pieces
+    if len(lab) and len(curve_pts):
+        lab = sp_mod.absorb_fragments(V, T, lab, field, cell)
     npc = int(lab.max()) + 1 if len(lab) else 0
     tol = 1e-6 * r
     if shape == 'BALL':

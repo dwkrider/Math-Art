@@ -1127,6 +1127,84 @@ def pieces(tris):
     return lab.reshape(-1)
 
 
+def absorb_fragments(verts, tris, labels, field, cell, frac=0.01,
+                     dip=0.2):
+    """Fold extraction fragments into the pieces they sit on.
+
+    Along a singular CURVE the extractor leaves slivers that share no
+    edge with either sheet through the curve, so `pieces` counts each
+    as a piece of its own -- hundreds of them on a surface like the
+    triple-point septic.  A fragment is told from a genuine small piece
+    by where it lies: ON the singular locus, so |grad F| at its vertices
+    is a small fraction (below `dip`) of its size three cells away,
+    where it has grown back linearly.  On a smooth sheet the gradient
+    hardly changes over three cells.  The test is scale-free, unlike a
+    threshold on |grad F| itself, which spans decades between surfaces.
+    Only call it for a surface that has a singular curve: next to a node
+    the gradient dips the same way, and pieces bounded by nodes are real.
+    Pieces under `frac` of the triangles that pass take the label of
+    the nearest vertex of a piece that does not.  Returns compact
+    labels."""
+    V = np.asarray(verts, float)
+    T = np.asarray(tris, np.int64).reshape(-1, 3)
+    lab = np.asarray(labels, np.int64)
+    if len(lab) == 0:
+        return lab
+    cnt = np.bincount(lab)
+    small = np.nonzero(cnt < frac * len(T))[0]
+    if len(small) == 0 or len(small) == len(cnt):
+        return lab
+    h = 1e-6 * max(1.0, float(np.abs(V).max()))
+
+    def gnorm(X):
+        g = np.empty_like(X)
+        for k in range(3):
+            d = np.zeros(3)
+            d[k] = h
+            g[:, k] = (np.real(_eval(field, *(X + d).T))
+                       - np.real(_eval(field, *(X - d).T))) / (2 * h)
+        return np.linalg.norm(g, axis=1)
+
+    tri_idx = np.nonzero(np.isin(lab, small))[0]
+    X = V[T[tri_idx, 0]]             # one vertex per triangle places it
+    far = np.zeros(len(X))
+    for o in np.vstack([np.eye(3), -np.eye(3)]) * (3.0 * cell):
+        far = np.maximum(far, gnorm(X + o))
+    g = gnorm(X) / np.maximum(far, 1e-300)
+    order = np.argsort(lab[tri_idx], kind='stable')
+    pl, gv = lab[tri_idx][order], g[order]
+    starts = np.r_[0, np.nonzero(np.diff(pl))[0] + 1]
+    frag = np.zeros(len(cnt), bool)
+    for a0, b0 in zip(starts, np.r_[starts[1:], len(pl)]):
+        frag[pl[a0]] = np.median(gv[a0:b0]) < dip
+    if not frag.any():
+        return lab
+    # nearest vertex of a kept piece, searched in widening balls
+    vpiece = np.full(len(V), -1, np.int64)
+    keep_t = ~frag[lab]
+    vpiece[T[keep_t].ravel()] = np.repeat(lab[keep_t], 3)
+    fr = np.nonzero(frag)[0]
+    cen = np.zeros((len(cnt), 3))
+    np.add.at(cen, lab, V[T].mean(axis=1))
+    cen = cen[fr] / cnt[fr, None]
+    target = np.full(len(cnt), -1, np.int64)
+    pending = np.arange(len(fr))
+    rad = 4.0 * cell
+    while len(pending) and rad < 1e3 * cell:
+        for j, (idx, dv) in zip(pending, _near(V, cen[pending], rad)):
+            ok = (dv <= rad) & (vpiece[idx] >= 0)
+            if ok.any():
+                target[fr[j]] = vpiece[idx[ok][np.argmin(dv[ok])]]
+        pending = np.array([j for j in pending if target[fr[j]] < 0],
+                           np.int64)
+        rad *= 4.0
+    remap = np.arange(len(cnt))
+    hit = target >= 0
+    remap[hit] = target[hit]
+    _u, out = np.unique(remap[lab], return_inverse=True)
+    return out.reshape(-1)
+
+
 def piece_classes(verts, tris, labels, touches, rel=0.03):
     """Group pieces that look alike: same boundedness and nearly equal
     area and mean distance from the centre.  Pieces carried onto each
