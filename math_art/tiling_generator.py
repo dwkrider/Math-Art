@@ -37,8 +37,10 @@ import numpy as np
 
 try:
     from .patterns import common as pc
+    from .patterns import halftone as _ht
 except Exception:
     from patterns import common as pc
+    from patterns import halftone as _ht
 
 
 _H = sqrt(3.0) / 2.0                       # height of a unit triangle
@@ -413,17 +415,18 @@ def build(name, nx, ny, color_by='SIDES', margin=0.0, height=0.0,
 
 
 def build_cells(name, nx, ny, color_by='SIDES', margin=0.0,
-                height=0.0, trim=False):
+                height=0.0, trim=False, halftone=None):
     """One (verts, faces, mats) cell per tile of a named uniform
     tiling.  With trim, the patch is over-built and clipped to a clean
     central rectangle."""
     return cells_from_polys(lambda a, b: _build_tiling(name, a, b),
-                            nx, ny, color_by, margin, height, trim)
+                            nx, ny, color_by, margin, height, trim,
+                            halftone=halftone)
 
 
 def cells_from_polys(build_fn, nx, ny, color_by='SIDES', margin=0.0,
                      height=0.0, trim=False, pad=2, surf=None,
-                     max_edge=None):
+                     max_edge=None, halftone=None):
     """Shared tiling->cells assembly, reused by the k-uniform and
     monohedral generators.  `build_fn(nx, ny)` returns (polys, types)
     for a patch; this applies optional trim (over-build + clip to a
@@ -439,7 +442,11 @@ def cells_from_polys(build_fn, nx, ny, color_by='SIDES', margin=0.0,
 
     `trim` and `surf` are not meant to be combined: trimming leaves
     partial tiles at a rectangular frame, which is exactly the seam a
-    closed surface is supposed to not have."""
+    closed surface is supposed to not have.
+
+    `halftone` is a function polys -> per-tile scales (see
+    `patterns.halftone`): each tile is shrunk about its area centroid by
+    its scale, after trimming and before the margin."""
     if trim:
         polys, types = build_fn(nx + pad, ny + pad)
         rect = _trim_rect(polys, nx, ny, pad)
@@ -468,6 +475,9 @@ def cells_from_polys(build_fn, nx, ny, color_by='SIDES', margin=0.0,
     # mapped, or adjacent tiles open hairline cracks on the surface.
     if surf is not None and margin <= 0.0:
         kept = pc.canonicalize_corners(kept)
+
+    if halftone is not None and kept:
+        kept = _ht.shrink(kept, halftone(kept))
 
     cells = []
     for p, kind in zip(kept, kinds):
@@ -699,7 +709,8 @@ except ImportError:
 
 if _IN_BLENDER:
 
-    class MESH_OT_tiling_add(bpy.types.Operator, AddObjectHelper):
+    class MESH_OT_tiling_add(bpy.types.Operator, AddObjectHelper,
+                             _ht.HalftoneProps):
         """Add a uniform Euclidean tiling"""
         bl_idname = "mesh.tiling_add"
         bl_label = "Tiling"
@@ -763,6 +774,11 @@ if _IN_BLENDER:
                         "Sphere surface)")
 
         def execute(self, context):
+            try:
+                halftone = self.halftone_scales()
+            except ValueError as err:
+                self.report({'ERROR'}, str(err))
+                return {'CANCELLED'}
             if self.surface != 'PLANE':
                 b1, b2 = base_lattice(self.tiling)
                 surf = surface_for(
@@ -772,11 +788,11 @@ if _IN_BLENDER:
                 cells = cells_from_polys(
                     lambda a, b: build_patch_torus(self.tiling, a, b),
                     self.nx, self.ny, self.color_by, self.margin,
-                    self.height, False, surf=surf)
+                    self.height, False, surf=surf, halftone=halftone)
             else:
                 cells = build_cells(
                     self.tiling, self.nx, self.ny, self.color_by,
-                    self.margin, self.height, self.trim)
+                    self.margin, self.height, self.trim, halftone)
             label = dict((k, v) for k, v, _ in TILING_ITEMS)[self.tiling]
             obj = pc.emit(context, "Tiling %s" % label, cells,
                           self.separate, fit=True, operator=self)
@@ -808,6 +824,7 @@ if _IN_BLENDER:
                 lay.prop(self, p)
             if self.surface == 'PLANE':
                 lay.prop(self, 'trim')
+            self.draw_halftone(lay)
             lay.prop(self, 'separate')
             lay.prop(self, 'align')
 

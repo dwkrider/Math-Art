@@ -157,11 +157,13 @@ import numpy as np
 try:
     from .patterns import common as pc
     from .patterns import colour_symmetry as csym
+    from .patterns import halftone as _ht
     from . import tiling_generator as tg
     from . import spidron_math as sm
 except Exception:                       # legacy single-file / CLI use
     from patterns import common as pc
     from patterns import colour_symmetry as csym
+    from patterns import halftone as _ht
     import tiling_generator as tg
     import spidron_math as sm
 # The mathematics lives in the sibling `hyperbolic` engine package;
@@ -498,7 +500,8 @@ _FLAT = {'POINCARE', 'KLEIN'}
 if _IN_BLENDER:
 
     class MESH_OT_hyperbolic_tiling_add(bpy.types.Operator,
-                                        AddObjectHelper):
+                                        AddObjectHelper,
+                                        _ht.HalftoneProps):
         """Add a hyperbolic tiling: any Wythoff form on a (p,q,r)
         triangle group, as a flat disk or a curved 3D surface"""
         bl_idname = "mesh.hyperbolic_tiling_add"
@@ -710,9 +713,15 @@ if _IN_BLENDER:
                     # (where edge subdivision inflates len(poly)).
                     mats = [_kind_for(s, pa, self.color_by)
                             for s, pa in zip(sides, parities)]
+                    try:
+                        halftone = self.halftone_scales()
+                    except ValueError as err:
+                        self.report({'ERROR'}, str(err))
+                        return {'CANCELLED'}
                     cells = tg.cells_from_polys(
                         lambda a, b: (polys, mats), 1, 1, 'TYPE',
-                        self.margin, self.height, trim=False)
+                        self.margin, self.height, trim=False,
+                        halftone=halftone)
                     if self.backing and not self.separate:
                         cells.append(_slab_cell(1.0, self.base, 1))
                 else:
@@ -781,6 +790,8 @@ if _IN_BLENDER:
                 lay.prop(self, 'backing')
                 if self.backing:
                     lay.prop(self, 'base')
+                if not spid:
+                    self.draw_halftone(lay)
             else:
                 lay.prop(self, 'thickness')
                 if self.model == 'PSEUDOSPHERE':

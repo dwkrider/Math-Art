@@ -134,11 +134,13 @@ try:
     from .patterns import common as pc
     from .patterns import pinwheel as _pinwheel
     from .patterns import wang as _wang
+    from .patterns import halftone as _ht
     from . import tiling_generator as tg
 except Exception:                       # legacy single-file / CLI use
     from patterns import common as pc
     from patterns import pinwheel as _pinwheel
     from patterns import wang as _wang
+    from patterns import halftone as _ht
     import tiling_generator as tg
 
 
@@ -1627,7 +1629,8 @@ except ImportError:
 
 if _IN_BLENDER:
 
-    class MESH_OT_aperiodic_add(bpy.types.Operator, AddObjectHelper):
+    class MESH_OT_aperiodic_add(bpy.types.Operator, AddObjectHelper,
+                                _ht.HalftoneProps):
         """Add an aperiodic tiling patch"""
         bl_idname = "mesh.aperiodic_add"
         bl_label = "Aperiodic Tiling"
@@ -1755,7 +1758,8 @@ if _IN_BLENDER:
             cb = 'UNIFORM' if self.color_by == 'UNIFORM' else 'TYPE'
             cells = tg.cells_from_polys(
                 lambda a, b: (polys, types), 1, 1, cb,
-                self.margin, self.height, False, surf=surf)
+                self.margin, self.height, False, surf=surf,
+                halftone=self._halftone)
             if info['periodic']:
                 msg = ("torus closes: %d tiles, no gaps, no overlaps"
                        % info['tiles'])
@@ -1789,12 +1793,18 @@ if _IN_BLENDER:
             cb = 'UNIFORM' if self.color_by == 'UNIFORM' else 'TYPE'
             cells = tg.cells_from_polys(
                 lambda a, b: (polys, types), 1, 1, cb,
-                self.margin, self.height, False, surf=surf)
+                self.margin, self.height, False, surf=surf,
+                halftone=self._halftone)
             return cells, ("sphere: %d tiles, conformal (shapes exact, "
                            "sizes not)" % len(polys))
 
         def execute(self, context):
             label = dict((k, v) for k, v, _ in KIND_ITEMS)[self.kind]
+            try:
+                self._halftone = self.halftone_scales()
+            except ValueError as err:
+                self.report({'ERROR'}, str(err))
+                return {'CANCELLED'}
             extra = ""
             if self.layout_mode == 'TORUS':
                 try:
@@ -1820,7 +1830,8 @@ if _IN_BLENDER:
                 cb = 'UNIFORM' if self.color_by == 'UNIFORM' else 'TYPE'
                 cells = tg.cells_from_polys(
                     lambda a, b: (polys, types), 1, 1, cb,
-                    self.margin, self.height, self.trim)
+                    self.margin, self.height, self.trim,
+                    halftone=self._halftone)
             obj = pc.emit(context, "Aperiodic %s" % label, cells,
                           self.separate, fit=True, operator=self)
             if obj is None:
@@ -1882,6 +1893,7 @@ if _IN_BLENDER:
                 lay.prop(self, p)
             if self.layout_mode != 'TORUS':
                 lay.prop(self, 'trim')
+            self.draw_halftone(lay)
             lay.prop(self, 'separate')
             lay.prop(self, 'align')
 
