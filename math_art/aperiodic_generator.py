@@ -57,6 +57,19 @@
 #       reflected (or, when colored by cluster, the top-level H/T/P/F
 #       metatile each tile belongs to).
 #
+#   PINWHEEL  Conway and Radin's pinwheel: a 1:2 right triangle cut
+#       into five copies scaled by 1/sqrt5, repeated.  Its tiles turn
+#       through infinitely many angles.  See patterns.pinwheel.  types:
+#       0/1 the two mirror-image hands; by cluster, Burkholder's label
+#       A..E of each tile in its parent; by supertile level, the
+#       parent's label in its own parent.
+#
+#   WANG_JEANDEL_RAO  The 11 Wang tiles of Jeandel and Rao, the smallest
+#       aperiodic Wang set: a square patch found by constraint
+#       propagation, drawn as each tile's four edge-coloured triangles,
+#       so matching edges meet in diamonds.  See patterns.wang.  types:
+#       the edge colour 0..4; by cluster, which of the 11 tiles.
+#
 #   SPECTRE  The 2023 chiral einstein.  Tile(1,1), the equilateral member
 #       of the hat family.  The STRAIGHT-edged Tile(1,1) is only WEAKLY
 #       chiral: on its own it still admits periodic tilings once reflected
@@ -85,6 +98,13 @@
 #   monotile" (2023) -- the "hat" and "spectre" einsteins, the
 #   continuous Tile(a,b) family that interpolates hat, turtle, chevron
 #   and comet, and the curved-edge Spectre that is strictly chiral.
+# - Charles Radin, "The pinwheel tilings of the plane", Annals of
+#   Mathematics 139 (1994), 661-702 -- the pinwheel, after J. H. Conway.
+# - David G. Burkholder, "Unexpected Beauty Hidden in Radin-Conway's
+#   Pinwheel Tiling", Bridges 2015, 383-386 -- colouring by subdivision
+#   label.
+# - Emmanuel Jeandel and Michael Rao, "An aperiodic set of 11 Wang
+#   tiles", Advances in Combinatorics 2021:1, doi:10.19086/aic.18614.
 
 bl_info = {
     "name": "Aperiodic Tiling",
@@ -112,9 +132,13 @@ except ImportError:                   # flat import (test runner)
 
 try:
     from .patterns import common as pc
+    from .patterns import pinwheel as _pinwheel
+    from .patterns import wang as _wang
     from . import tiling_generator as tg
 except Exception:                       # legacy single-file / CLI use
     from patterns import common as pc
+    from patterns import pinwheel as _pinwheel
+    from patterns import wang as _wang
     import tiling_generator as tg
 
 
@@ -1364,7 +1388,7 @@ def torus_defect(polys, v1, v2, samples=24):
 
 def aperiodic_patch(kind, generations, seed='SUN', phase=0.0,
                     asymmetry=0.0, semi_angle=60.0, spectre_curved=True,
-                    color_by='TYPE'):
+                    color_by='TYPE', wang_size=16, wang_seed=0):
     """Return (polys, types) for a finite aperiodic tile patch.
 
     polys -- list of (N, 2) CCW float arrays (one per tile)
@@ -1380,6 +1404,8 @@ def aperiodic_patch(kind, generations, seed='SUN', phase=0.0,
              strictly chiral tile); only used by SPECTRE
     color_by -- 'TYPE', 'UNIFORM', 'CLUSTER' or 'SUPERTILE_LEVEL'; selects
              which per-tile tag is written into `types`
+    wang_size, wang_seed -- side and random seed of the Jeandel-Rao
+             patch; only used by WANG_JEANDEL_RAO
     """
     tagged = None                      # list of (type, poly, cluster, lev)
     if kind == 'PENROSE_P3':
@@ -1397,6 +1423,16 @@ def aperiodic_patch(kind, generations, seed='SUN', phase=0.0,
         scale = 1.0
     elif kind == 'SPECTRE':
         tagged = _spectre_tiles(generations, spectre_curved)
+        scale = 1.0
+    elif kind == 'PINWHEEL':
+        tagged = [(h, T, lab, plab) for h, lab, plab, T in
+                  _pinwheel.pinwheel_tiles(generations)]
+        scale = 1.0
+    elif kind == 'WANG_JEANDEL_RAO':
+        n = int(wang_size)
+        grid = _wang.wang_patch(n, wang_seed)
+        tagged = [(col, pts, k, -1)
+                  for pts, col, k in _wang.quadrants(grid, n)]
         scale = 1.0
     else:
         raise ValueError("unknown aperiodic kind %r" % kind)
@@ -1540,6 +1576,14 @@ KIND_ITEMS = [
     ('SPECTRE', "Spectre (Chiral Monotile)",
      "The 2023 chiral aperiodic monotile Tile(1,1); with curved edges it "
      "is strictly chiral, color marks the 'mystic' pairs"),
+    ('PINWHEEL', "Pinwheel",
+     "Conway and Radin's pinwheel: a 1:2 right triangle cut into five "
+     "smaller copies, again and again. Its tiles point in infinitely "
+     "many directions; color marks the two mirror-image hands"),
+    ('WANG_JEANDEL_RAO', "Wang Tiles (Jeandel-Rao)",
+     "The 11 Wang tiles of Jeandel and Rao, the smallest set that tiles "
+     "the plane only aperiodically. Each tile is drawn as four triangles "
+     "colored by its edges, so matching edges meet in diamonds"),
 ]
 
 
@@ -1600,6 +1644,14 @@ if _IN_BLENDER:
             name="Generations", default=4, min=0, max=7,
             description="Deflation / grid depth (each Penrose step "
                         "multiplies the tile count by roughly phi^2)")
+        wang_size: IntProperty(
+            name="Patch Size", default=16, min=2,
+            max=_wang.MAX_SIZE,
+            description="Tiles along each side of the Wang patch")
+        wang_seed: IntProperty(
+            name="Random Seed", default=0, min=0,
+            description="Which valid Wang patch to find: each seed "
+                        "gives a different one")
         color_by: EnumProperty(
             name="Color By",
             items=[('TYPE', "By Tile Type",
@@ -1607,10 +1659,12 @@ if _IN_BLENDER:
                     "square/rhomb, reflected/mystic)"),
                    ('CLUSTER', "By Cluster",
                     "Material per top-level metatile cluster (einstein "
-                    "monotiles only)"),
+                    "monotiles); per place in the parent triangle, A to "
+                    "E (pinwheel); per tile of the set (Wang tiles)"),
                    ('SUPERTILE_LEVEL', "By Supertile Level",
                     "Material per second-level supertile (einstein "
-                    "monotiles only)"),
+                    "monotiles); the parent's place in its own parent "
+                    "(pinwheel)"),
                    ('UNIFORM', "Uniform", "A single material")],
             default='TYPE',
             description="How the tiles are colored")
@@ -1721,7 +1775,8 @@ if _IN_BLENDER:
             polys, types = aperiodic_patch(
                 self.kind, self.generations, self.seed, self.phase,
                 self.asymmetry, self.semi_angle, self.spectre_curved,
-                self.color_by)
+                self.color_by,
+                    wang_size=self.wang_size, wang_seed=self.wang_seed)
             if not polys:
                 raise ValueError("no tiling generated")
             allp = np.vstack(polys)
@@ -1757,7 +1812,8 @@ if _IN_BLENDER:
                 polys, types = aperiodic_patch(
                     self.kind, self.generations, self.seed, self.phase,
                     self.asymmetry, self.semi_angle, self.spectre_curved,
-                    self.color_by)
+                    self.color_by,
+                    wang_size=self.wang_size, wang_seed=self.wang_seed)
                 # CLUSTER / SUPERTILE_LEVEL are already baked into
                 # `types`, so feed cells_from_polys plain TYPE coloring
                 # (or UNIFORM).
@@ -1816,7 +1872,13 @@ if _IN_BLENDER:
                 for p in ('torus_nx', 'torus_ny', 'torus_major',
                           'torus_minor'):
                     lay.prop(self, p)
-            for p in ('generations', 'color_by', 'margin', 'height'):
+            if self.kind == 'WANG_JEANDEL_RAO':
+                lay.prop(self, 'wang_size')
+                lay.prop(self, 'wang_seed')
+                props = ('color_by', 'margin', 'height')
+            else:
+                props = ('generations', 'color_by', 'margin', 'height')
+            for p in props:
                 lay.prop(self, p)
             if self.layout_mode != 'TORUS':
                 lay.prop(self, 'trim')
@@ -2092,13 +2154,25 @@ def _selftest():
                 'AMMANN_BEENKER': (3, 4, 5), 'HAT': (1, 2, 3),
                 'TURTLE': (1, 2, 3), 'CHEVRON': (1, 2, 3),
                 'COMET': (1, 2, 3), 'CUSTOM': (1, 2, 3),
-                'SPECTRE': (1, 2, 3)}
+                'SPECTRE': (1, 2, 3), 'PINWHEEL': (2, 3, 4)}
     mono_kinds = ('HAT', 'TURTLE', 'CHEVRON', 'COMET', 'CUSTOM', 'SPECTRE')
     # the hat family patches are round and bbox-centred, so a patch-relative
     # window fits any family member whatever its overall scale; the spectre
     # grows asymmetrically from its Delta seed, so it keeps the fixed window.
     relative_half = ('HAT', 'TURTLE', 'CHEVRON', 'COMET', 'CUSTOM')
     for kind, label, _ in KIND_ITEMS:
+        if kind == 'WANG_JEANDEL_RAO':
+            # no generations: a fixed-size patch, centred on the origin,
+            # whose edge-coloured quadrants must cover it with no gaps
+            wp, wt = aperiodic_patch(kind, 0, wang_size=10, wang_seed=1)
+            w_cov, w_over = _coverage(wp, half=4.0)
+            ok = (w_over == 0 and w_cov == n_samples and
+                  len(wp) == 400 and set(wt) <= set(range(5)))
+            print("%-16s tiles=%5d covered=%3d overlaps=%3d colours=%d  %s"
+                  % ("WANG", len(wp) // 4, w_cov, w_over, len(set(wt)),
+                     "OK" if ok else "BAD"))
+            all_ok = all_ok and ok
+            continue
         g_lo, g_mid, g_hi = gens_map[kind]
         n3 = len(aperiodic_patch(kind, g_lo)[0])
         polys, types = aperiodic_patch(kind, g_mid)
