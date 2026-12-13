@@ -1745,7 +1745,7 @@ if _IN_BLENDER:
                         "result has genuine gaps and overlaps; the tiles "
                         "that fail to mate are recoloured and counted")
 
-        def _build_torus(self):
+        def _build_torus(self, halftone=None):
             """(cells, report string, info) for the torus layout."""
             polys, types, info = aperiodic_torus(
                 self.kind, self.torus_nx, self.torus_ny,
@@ -1759,7 +1759,7 @@ if _IN_BLENDER:
             cells = tg.cells_from_polys(
                 lambda a, b: (polys, types), 1, 1, cb,
                 self.margin, self.height, False, surf=surf,
-                halftone=self._halftone)
+                halftone=halftone)
             if info['periodic']:
                 msg = ("torus closes: %d tiles, no gaps, no overlaps"
                        % info['tiles'])
@@ -1771,7 +1771,7 @@ if _IN_BLENDER:
                                    self.kind))
             return cells, msg, info
 
-        def _build_sphere(self):
+        def _build_sphere(self, halftone=None):
             """(cells, report string) for the stereographic layout.
 
             No periodicity is required, so every kind reaches this --
@@ -1794,27 +1794,27 @@ if _IN_BLENDER:
             cells = tg.cells_from_polys(
                 lambda a, b: (polys, types), 1, 1, cb,
                 self.margin, self.height, False, surf=surf,
-                halftone=self._halftone)
+                halftone=halftone)
             return cells, ("sphere: %d tiles, conformal (shapes exact, "
                            "sizes not)" % len(polys))
 
         def execute(self, context):
             label = dict((k, v) for k, v, _ in KIND_ITEMS)[self.kind]
             try:
-                self._halftone = self.halftone_scales()
+                halftone = self.halftone_scales()
             except ValueError as err:
                 self.report({'ERROR'}, str(err))
                 return {'CANCELLED'}
             extra = ""
             if self.layout_mode == 'TORUS':
                 try:
-                    cells, extra, _info = self._build_torus()
+                    cells, extra, _info = self._build_torus(halftone)
                 except ValueError as exc:
                     self.report({'ERROR'}, str(exc))
                     return {'CANCELLED'}
             elif self.layout_mode == 'SPHERE':
                 try:
-                    cells, extra = self._build_sphere()
+                    cells, extra = self._build_sphere(halftone)
                 except ValueError as exc:
                     self.report({'ERROR'}, str(exc))
                     return {'CANCELLED'}
@@ -1831,7 +1831,7 @@ if _IN_BLENDER:
                 cells = tg.cells_from_polys(
                     lambda a, b: (polys, types), 1, 1, cb,
                     self.margin, self.height, self.trim,
-                    halftone=self._halftone)
+                    halftone=halftone)
             obj = pc.emit(context, "Aperiodic %s" % label, cells,
                           self.separate, fit=True, operator=self)
             if obj is None:
