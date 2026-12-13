@@ -2636,7 +2636,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=4)
+@_geom_cache.memoise(version=5)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
@@ -2676,6 +2676,17 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
     # Pieces and real curves are only for colouring and drawing; the
     # default (Exact Nodes alone) skips them, as they cost more than the
     # node rebuild itself on a million-triangle mesh.
+    # Degenerate and repeated triangles: Blender's mesh validation
+    # deletes them, which would shift every per-face label after the
+    # first one onto the wrong face.  Drop them here, before labelling.
+    if len(T):
+        T = np.asarray(T, np.int64)
+        ok = ((T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2])
+              & (T[:, 0] != T[:, 2]))
+        T = T[ok]
+        _u, first = np.unique(np.sort(T, axis=1), axis=0,
+                              return_index=True)
+        T = T[np.sort(first)]
     lab = (sp_mod.pieces(T) if len(T) and with_pieces
            else np.zeros(0, np.int64))
     # slivers the mesher leaves along a singular curve are not pieces

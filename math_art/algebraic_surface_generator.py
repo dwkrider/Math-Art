@@ -695,6 +695,14 @@ if _IN_BLENDER:
                                  % info['stalled'])
             # piece colors
             lab = res['pieces']
+            if (self.coloring != 'NONE' and len(lab)
+                    and len(lab) != len(obj.data.polygons)):
+                # labels are per input triangle; if the mesh lost faces
+                # they no longer line up, and colouring would scatter
+                self.report({'WARNING'}, "Piece colors skipped: the mesh "
+                            "lost %d faces in validation"
+                            % (len(lab) - len(obj.data.polygons)))
+                lab = lab[:0]
             if self.coloring != 'NONE' and len(lab):
                 if self.coloring == 'PIECE':
                     key = lab
