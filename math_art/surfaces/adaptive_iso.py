@@ -59,6 +59,8 @@
 #   falsi type for computing a root of an equation", BIT 13 (1973)
 #   253-264 -- the vertex-placement solver.
 
+import time
+
 import numpy as np
 
 
@@ -397,7 +399,13 @@ def _extract(grid, ci, cj, ck, cvals):
     return np.concatenate(out, axis=0) if out else None
 
 
-def _place(grid, keys, polish, iters):
+# rows of _place's packed per-edge state
+(_IDX, _AX, _AY, _AZ, _DX, _DY, _DZ, _TA, _TB, _FA, _FB, _GA, _GB,
+ _W1, _W2, _W3, _NEG) = range(17)
+_NROWS = 17
+
+
+def _place(grid, keys, polish, iters, solver='auto'):
     """One vertex per unique lattice edge.  Linear interpolation of the
     corner samples when polish is off; otherwise a bracketed root solve
     of the ACTUAL field along the edge, shrinking the bracket to
@@ -405,15 +413,102 @@ def _place(grid, keys, polish, iters):
     the vertex onto F = 0 to ~1e-9 of an edge length however nonlinear
     the field is.
 
-    The solve is false position with the Anderson-Bjorck modification
-    (Anderson and Bjorck 1973), run on all edges at once: each step
-    takes the root of the chord across the bracket, and the end that
-    step did not replace has its working value rescaled so the next
-    chord swings across the root.  Plain false position would leave
-    that end stuck and crawl in from one side; with the rescaling the
-    bracket collapses superlinearly (order ~1.7).  Over a lattice edge
-    a polynomial is nearly linear, so a crossing typically converges in
-    3-5 field evaluations where plain bisection needs `iters`.
+    Two solvers meet that same bound, and which is faster depends on
+    how expensive the field is relative to numpy's own bookkeeping:
+
+      'bisect'  `iters` plain halvings -- ~16 field evaluations per
+                vertex, but each pass is only a handful of array ops.
+      'chord'   Anderson-Bjorck false position (`_place_chord`) --
+                ~6 evaluations per vertex, but ~3x the array work per
+                pass.
+
+    Measured inside Blender on the algebraic presets, the chord solver
+    is 20-40% faster where one field evaluation costs more than ~140
+    elementwise array ops (Sarti dodecic, the Labs octics) and up to 2x
+    SLOWER where it costs under ~70 (Cayley, Clebsch, Kummer, the Barth
+    sextic and decic) -- nothing fell between.  'auto' therefore times
+    the corner sampling it has to do anyway against one array
+    subtraction of the same length and picks by that ratio
+    (`_CHORD_RATIO`).  Timing makes the choice load-dependent; that is
+    harmless because the two solvers agree to ~1e-8 of a cell, far
+    below the weld tolerance, with one exception: where the surface
+    passes EXACTLY through a lattice point (corner value 0, nudged),
+    the chord solver lands the crossings around it within ~1e-8 of the
+    point and the weld merges them into one vertex, while bisection
+    leaves them ~4e-6 apart as a few extra slivers.  Both are valid
+    meshes, the chord one the more accurate; and a field only switches
+    solver between runs if its ratio sits near the threshold (measured
+    ratios: 31-68, then 141-414; the dodecahedral Barth sextic at ~141
+    was seen to flip before the op timing took the best of three).
+    Small
+    extractions (`_AUTO_MIN` edges) always bisect: they are cheap
+    either way, and stay bitwise reproducible."""
+    mn, mx = np.divmod(keys, grid.npt)
+    ax, ay, az = grid.coords(mn)
+    bx, by, bz = grid.coords(mx)
+    t0 = time.perf_counter()
+    va = grid.sampled_at(mn)
+    t_eval = time.perf_counter() - t0
+    vb = grid.sampled_at(mx)
+    if not polish:
+        t = va / (va - vb)
+        return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
+                         az + t * (bz - az)], axis=-1)
+    if solver == 'auto':
+        solver = 'bisect'
+        if len(keys) >= _AUTO_MIN:
+            t_op = _BIG
+            for _ in range(3):        # one op is a noisy clock; take
+                t0 = time.perf_counter()  # the fastest of three
+                np.subtract(va, vb)
+                t_op = min(t_op, time.perf_counter() - t0)
+            if t_eval > _CHORD_RATIO * max(t_op, 1e-9):
+                solver = 'chord'
+    solve = _place_chord if solver == 'chord' else _place_bisect
+    t = solve(grid, va, vb, ax, ay, az, bx, by, bz, iters)
+    return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
+                     az + t * (bz - az)], axis=-1)
+
+
+# `_place` picks the chord solver when one field evaluation costs more
+# than this many elementwise array ops (see its docstring), and only
+# for extractions of at least _AUTO_MIN edges.
+_CHORD_RATIO = 100.0
+_AUTO_MIN = 20_000
+
+
+def _place_bisect(grid, va, vb, ax, ay, az, bx, by, bz, iters):
+    """Edge parameters t in [0, 1] by `iters` bisection halvings, then
+    one secant step inside the final bracket.  Bisection is immune to
+    the vanishing gradients around nodes, and every pass is cheap."""
+    n = len(va)
+    sn = va < 0.0
+    ta = np.zeros(n)
+    tb = np.ones(n)
+    fa, fb = va, vb
+    for _ in range(int(iters)):
+        t = 0.5 * (ta + tb)
+        ft = grid.raw(ax + t * (bx - ax), ay + t * (by - ay),
+                      az + t * (bz - az))
+        same = (ft < 0.0) == sn
+        ta = np.where(same, t, ta)
+        fa = np.where(same, ft, fa)
+        tb = np.where(same, tb, t)
+        fb = np.where(same, fb, ft)
+    return _secant(ta, tb, fa, fb)
+
+
+def _place_chord(grid, va, vb, ax, ay, az, bx, by, bz, iters):
+    """Edge parameters t in [0, 1] by false position with the
+    Anderson-Bjorck modification (Anderson and Bjorck 1973), run on all
+    edges at once: each step takes the root of the chord across the
+    bracket, and the end that step did not replace has its working
+    value rescaled so the next chord swings across the root.  Plain
+    false position would leave that end stuck and crawl in from one
+    side; with the rescaling the bracket collapses superlinearly (order
+    ~1.7).  Over a lattice edge a polynomial is nearly linear, so a
+    crossing typically converges in 3-5 field evaluations where plain
+    bisection needs `iters`.
 
     An edge stops when its bracket reaches 2**-iters (then the secant
     step, from TRUE end values), so the vertex error is bounded by the
@@ -423,49 +518,43 @@ def _place(grid, keys, polish, iters):
     and a step that fails to halve the bracket width of three steps
     earlier is replaced by a bisection, so the worst case degrades to
     bisection's guarantee rather than stalling.  Edges are dropped from
-    the working arrays as they finish, so late passes touch only the
+    the working state as they finish, so late passes touch only the
     stragglers."""
-    mn, mx = np.divmod(keys, grid.npt)
-    ax, ay, az = grid.coords(mn)
-    bx, by, bz = grid.coords(mx)
-    va = grid.sampled_at(mn)
-    vb = grid.sampled_at(mx)
-    if not polish:
-        t = va / (va - vb)
-        return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
-                         az + t * (bz - az)], axis=-1)
-    n = len(keys)
+    n = len(va)
     tol = 0.5 ** int(iters)     # bracket width (edge fractions)
     out = np.empty(n)
-    # compact working arrays for the edges still being solved; each pass
-    # drops the finished ones, so late passes touch only stragglers
-    idx = np.arange(n)
-    p0 = np.stack([ax, ay, az], axis=-1)
-    dv = np.stack([bx - ax, by - ay, bz - az], axis=-1)
-    neg = va < 0.0
-    ta = np.zeros(n)
-    tb = np.ones(n)
-    fa = va.copy()              # TRUE field values at the bracket ends
-    fb = vb.copy()
-    ga = va.copy()              # working values: the rescaled copies
-    gb = vb.copy()              # used only to aim the chord
-    w1 = np.ones(n)             # bracket widths one, two and three
-    w2 = np.ones(n)             # steps back (for the halving guard)
-    w3 = np.full(n, 2.0)
+    # All per-edge state lives in the rows of ONE array, so dropping the
+    # edges that finished is a single gather rather than one per
+    # quantity, and every row is a contiguous vector for the field.
+    # Inside Blender (denormals flushed to zero) a field evaluation can
+    # cost no more than a few array passes, so this bookkeeping, not
+    # the evaluation count, is what decides whether the solve pays.
+    S = np.empty((_NROWS, n))
+    S[_IDX] = np.arange(n)
+    S[_AX], S[_AY], S[_AZ] = ax, ay, az
+    S[_DX], S[_DY], S[_DZ] = bx - ax, by - ay, bz - az
+    S[_TA], S[_TB] = 0.0, 1.0
+    S[_FA], S[_FB] = va, vb     # TRUE field values at the bracket ends
+    S[_GA], S[_GB] = va, vb     # working values: the rescaled copies
+    S[_W1], S[_W2], S[_W3] = 1.0, 1.0, 2.0   # widths 1-3 steps back
+    S[_NEG] = va < 0.0
     # a bisection is forced at least every third step, so 3 * iters
     # passes always reach tol; the cap only bounds a pathological field
     for _ in range(3 * int(iters) + 3):
-        if not len(idx):
+        if not S.shape[1]:
             break
+        ta, tb, fa, fb = S[_TA], S[_TB], S[_FA], S[_FB]
+        ga, gb = S[_GA], S[_GB]
         w = tb - ta
         with np.errstate(divide='ignore', invalid='ignore'):
-            ts = ta - ga * w / (gb - ga)
-        bis = (~np.isfinite(ts) | (ts <= ta) | (ts >= tb)
-               | (w > 0.5 * w3))
-        t = np.where(bis, 0.5 * (ta + tb), ts)
-        q = p0 + t[:, None] * dv
-        ft = grid.raw(q[:, 0], q[:, 1], q[:, 2])
-        mv = (ft < 0.0) == neg
+            t = ta - ga * w / (gb - ga)
+        # bisect where the chord is unusable or the bracket has not
+        # halved in three steps
+        bis = ~((t > ta) & (t < tb)) | (w > 0.5 * S[_W3])
+        np.copyto(t, 0.5 * (ta + tb), where=bis)
+        ft = grid.raw(S[_AX] + t * S[_DX], S[_AY] + t * S[_DY],
+                      S[_AZ] + t * S[_DZ])
+        mv = (ft < 0.0) == (S[_NEG] != 0.0)
         nb = ~mv
         # Anderson-Bjorck: the end the step did NOT replace has its
         # working value scaled by m = 1 - f(t) / f(replaced end), i.e.
@@ -476,17 +565,19 @@ def _place(grid, keys, polish, iters):
         # steps only: after a bisection the ratio says nothing.
         with np.errstate(divide='ignore', invalid='ignore'):
             m = 1.0 - ft / np.where(mv, ga, gb)
-        m = np.where(np.isfinite(m) & (m > 0.0), m, 0.5)
-        ch = ~bis
-        gb[mv & ch] *= m[mv & ch]
-        ga[nb & ch] *= m[nb & ch]
-        ta[mv] = t[mv]
-        fa[mv] = ft[mv]
-        ga[mv] = ft[mv]
-        tb[nb] = t[nb]
-        fb[nb] = ft[nb]
-        gb[nb] = ft[nb]
-        w3, w2, w1 = w2, w1, tb - ta
+        np.copyto(m, 0.5, where=~(m > 0.0) | ~np.isfinite(m))
+        np.copyto(m, 1.0, where=bis)
+        np.multiply(gb, m, out=gb, where=mv)
+        np.multiply(ga, m, out=ga, where=nb)
+        np.copyto(ta, t, where=mv)
+        np.copyto(fa, ft, where=mv)
+        np.copyto(ga, ft, where=mv)
+        np.copyto(tb, t, where=nb)
+        np.copyto(fb, ft, where=nb)
+        np.copyto(gb, ft, where=nb)
+        S[_W3] = S[_W2]
+        S[_W2] = S[_W1]
+        np.subtract(tb, ta, out=S[_W1])
         # finished when the bracket is at tol (then a secant step) or
         # the step landed exactly on F = 0.  Deliberately no early exit
         # on a small residual ("|F| over the chord slope is tiny"): at
@@ -495,21 +586,17 @@ def _place(grid, keys, polish, iters):
         # costs nothing measurable -- the rescaled chords collapse the
         # bracket about as fast as they shrink the residual.
         at_t = ft == 0.0
-        done = at_t | (w1 <= tol)
+        done = at_t | (S[_W1] <= tol)
         if done.any():
-            out[idx[done]] = np.where(
+            d = S[:, done]
+            out[d[_IDX].astype(np.int64)] = np.where(
                 at_t[done], t[done],
-                _secant(ta[done], tb[done], fa[done], fb[done]))
-            keep = ~done
-            idx, p0, dv, neg = idx[keep], p0[keep], dv[keep], neg[keep]
-            ta, tb, fa, fb = ta[keep], tb[keep], fa[keep], fb[keep]
-            ga, gb = ga[keep], gb[keep]
-            w1, w2, w3 = w1[keep], w2[keep], w3[keep]
-    if len(idx):
-        out[idx] = _secant(ta, tb, fa, fb)
-    t = out
-    return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
-                     az + t * (bz - az)], axis=-1)
+                _secant(d[_TA], d[_TB], d[_FA], d[_FB]))
+            S = S[:, ~done]
+    if S.shape[1]:
+        out[S[_IDX].astype(np.int64)] = _secant(S[_TA], S[_TB],
+                                                 S[_FA], S[_FB])
+    return out
 
 
 def _secant(ta, tb, fa, fb):
@@ -522,7 +609,7 @@ def _secant(ta, tb, fa, fb):
                     ts, 0.5 * (ta + tb))
 
 def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
-            polish=True, iters=14, nudge=1e-9):
+            polish=True, iters=14, nudge=1e-9, solver='auto'):
     """Extract the zero level set of `field` over the box.
 
     `res` is the BASE sample grid (cells per axis, int or 3-tuple):
@@ -533,6 +620,8 @@ def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
     Returns (verts (n,3), tris (m,3)) with triangle winding oriented
     along the field gradient, watertight wherever the level set stays
     inside the refined region (see the module header on cracks).
+    `solver` picks the vertex-placement root solver: 'bisect', 'chord'
+    or 'auto' (by measured field cost; see `_place`).
     """
     if np.isscalar(res):
         res = (int(res),) * 3
@@ -570,14 +659,21 @@ def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
     uniq, inv = _uniq(keys.ravel(), inverse=True)
     tris = inv.reshape(-1, 3)
-    verts = _place(grid, uniq, polish, iters)
+    verts = _place(grid, uniq, polish, iters, solver)
 
     # cosmetic weld of near-coincident crossings + degenerate-triangle
     # drop, exactly as the uniform pass does (watertightness is already
     # guaranteed by the edge keys; this only collapses slivers)
     eps = max(float(np.max(grid.hi) - np.min(grid.lo)), 1.0) * 1e-6
     q = np.round(verts / eps).astype(np.int64)
-    _, first, back = np.unique(q, axis=0, return_index=True,
+    # one packed int64 key per vertex instead of np.unique(axis=0),
+    # which sorts rows through a structured view and was 3-4x slower
+    # here; same classes, same order.  eps is 1e-6 of the box extent,
+    # so each axis spans at most ~1e6 + 1 values and the key < ~1e18.
+    q -= q.min(axis=0)
+    span = q.max(axis=0) + 1
+    key = (q[:, 0] * span[1] + q[:, 1]) * span[2] + q[:, 2]
+    _, first, back = np.unique(key, return_index=True,
                                return_inverse=True)
     verts = verts[first]
     tris = back.ravel()[tris]
@@ -660,26 +756,46 @@ def _selftest():
           "%s" % (len(rim), 'OK' if good else 'FAIL'))
 
     # 4. flat crossings: roots of order 5 and 9, where chord steps make
-    # almost no progress and the bisection guard has to carry the
-    # solve.  Every vertex must land inside the guaranteed 2**-iters
-    # bracket (iters = 14) around the plane x = r.  nudge = 0 isolates
-    # the solver: the default absolute nudge (1e-9) flips the sign of
-    # corner samples this flat near the root and moves the crossing to
-    # the wrong edge before the solver ever runs.
+    # almost no progress and the chord solver's bisection guard has to
+    # carry the solve.  Both solvers must land every vertex inside the
+    # guaranteed 2**-iters bracket (iters = 14) around the plane x = r.
+    # nudge = 0 isolates the solver: the default absolute nudge (1e-9)
+    # flips the sign of corner samples this flat near the root and
+    # moves the crossing to the wrong edge before any solver runs.
     h = 2.0 / 16
-    err = 0.0
-    for order in (5, 9):
-        for r0 in (-0.3111, 0.0123, 0.1234, 0.377):
-            f = lambda X, Y, Z, r0=r0, order=order: (X - r0) ** order
-            V, T = contour(f, (-1.0,) * 3, (1.0,) * 3, 16, depth=0,
-                           nudge=0.0)
-            err = max(err, float(np.abs(V[:, 0] - r0).max()) / h
-                      if len(T) else 1.0)
-    good = err <= 0.5 ** 14
+    for solver in ('bisect', 'chord'):
+        err = 0.0
+        for order in (5, 9):
+            for r0 in (-0.3111, 0.0123, 0.1234, 0.377):
+                f = lambda X, Y, Z, r0=r0, order=order: (X - r0) ** order
+                V, T = contour(f, (-1.0,) * 3, (1.0,) * 3, 16, depth=0,
+                               nudge=0.0, solver=solver)
+                err = max(err, float(np.abs(V[:, 0] - r0).max()) / h
+                          if len(T) else 1.0)
+        good = err <= 0.5 ** 14
+        ok &= good
+        print("adaptive_iso: %s solver, flat order-5/9 crossings placed "
+              "to %.1e of an edge (bound %.1e) %s"
+              % (solver, err, 0.5 ** 14, 'OK' if good else 'FAIL'))
+
+    # 5. the two solvers give the same mesh: identical topology, and
+    # vertices that agree far inside the weld tolerance -- which is
+    # what lets 'auto' choose between them by timing.  The constant is
+    # off the lattice on purpose: with -1.0 the surface passes exactly
+    # through lattice points such as (0, 1, 0), where the solvers
+    # legitimately weld differently (see `_place`).
+    f = lambda X, Y, Z: X ** 4 + Y ** 4 + Z ** 4 - X * Y * Z - 1.0137
+    Vb, Tb = contour(f, (-1.5,) * 3, (1.5,) * 3, 24, depth=1,
+                     solver='bisect')
+    Vc, Tc = contour(f, (-1.5,) * 3, (1.5,) * 3, 24, depth=1,
+                     solver='chord')
+    good = Vb.shape == Vc.shape and np.array_equal(Tb, Tc)
+    gap = float(np.abs(Vb - Vc).max()) / (3.0 / 48) if good else 1.0
+    good = good and gap < 1e-6
     ok &= good
-    print("adaptive_iso: flat order-5/9 crossings placed to %.1e of an "
-          "edge (bound %.1e) %s" % (err, 0.5 ** 14,
-                                     'OK' if good else 'FAIL'))
+    print("adaptive_iso: bisect and chord solvers agree (same %d tris, "
+          "vertices within %.1e of a cell) %s"
+          % (len(Tb), gap, 'OK' if good else 'FAIL'))
 
     if not ok:
         raise AssertionError("adaptive_iso self-test failed")
