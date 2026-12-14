@@ -2303,6 +2303,15 @@ def _singular():
     return singular_points
 
 
+def _curves():
+    """The sibling singular-curve tracer."""
+    try:
+        from . import singular_curves
+    except ImportError:                  # flat import outside the package
+        import singular_curves
+    return singular_curves
+
+
 def _field_of(kind, mu=1.3, fold=3, **params):
     """The preset's implicit function as a closure f(X, Y, Z)."""
     fn = PRESETS[kind][1]
@@ -2406,13 +2415,17 @@ _baked_solver = ''
 
 
 def solver_fingerprint():
-    """Digest of the code that produces an analysis: singular_points.py
-    and the _solve_singular driver (line endings normalised, so a
-    checkout's CRLF conversion does not count as a change)."""
+    """Digest of the code that produces an analysis: singular_points.py,
+    singular_curves.py and the _solve_singular / _solve_curves drivers
+    (line endings normalised, so a checkout's CRLF conversion does not
+    count as a change)."""
     import inspect
-    with open(_singular().__file__, 'rb') as fh:
-        src = fh.read()
+    src = b''
+    for mod in (_singular(), _curves()):
+        with open(mod.__file__, 'rb') as fh:
+            src += fh.read()
     src += inspect.getsource(_solve_singular).encode('utf-8')
+    src += inspect.getsource(_solve_curves).encode('utf-8')
     return hashlib.sha1(src.replace(b'\r\n', b'\n')).hexdigest()[:20]
 
 
@@ -2447,7 +2460,9 @@ def operator_defaults(kind):
 
 
 def baked_analyses():
-    """{fingerprint: (kind, points, codes, curve points, info)}."""
+    """{fingerprint: (kind, points, codes, curve points, info, lines)}.
+    `lines` is the traced singular curves as packed by `_solve_curves`,
+    or None for a table baked before curves were traced."""
     global _baked, _baked_solver
     if _baked is None:
         _baked, _baked_solver = {}, ''
@@ -2456,31 +2471,41 @@ def baked_analyses():
                 if 'solver' in z.files:
                     _baked_solver = str(z['solver'])
                 po, co = z['p_off'], z['c_off']
+                lo = z['l_off'] if 'l_off' in z.files else None
                 for i, fp in enumerate(z['fp']):
                     _baked[str(fp)] = (
                         str(z['kind'][i]),
                         z['points'][po[i]:po[i + 1]].copy(),
                         z['codes'][po[i]:po[i + 1]].copy(),
                         z['curves'][co[i]:co[i + 1]].copy(),
-                        z['info'][i].copy())
+                        z['info'][i].copy(),
+                        None if lo is None
+                        else z['lines'][lo[i]:lo[i + 1]].copy())
         except (OSError, KeyError, ValueError):
             pass                        # no bake: everything is live
     return _baked
 
 
 def write_baked(entries, path=None):
-    """Write [(kind, fingerprint, analysis tuple)] as the baked table."""
+    """Write [(kind, fingerprint, analysis tuple)] as the baked table.
+    The analysis is (points, codes, curve points, info) plus, optionally,
+    the traced lines from `_solve_curves`."""
     path = path or _BAKED_FILE
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    pts, cds, crv, info = [], [], [], []
-    p_off, c_off = [0], [0]
-    for _k, _fp, (P, C, Q, I) in entries:
+    pts, cds, crv, info, lns = [], [], [], [], []
+    p_off, c_off, l_off = [0], [0], [0]
+    for _k, _fp, res in entries:
+        P, C, Q, I = res[:4]
+        L = res[4] if len(res) > 4 and res[4] is not None \
+            else np.zeros((0, 4))
         pts.append(np.asarray(P, float).reshape(-1, 3))
         cds.append(np.asarray(C, np.int64))
         crv.append(np.asarray(Q, float).reshape(-1, 3))
         info.append(np.asarray(I, np.int64))
+        lns.append(np.asarray(L, float).reshape(-1, 4))
         p_off.append(p_off[-1] + len(pts[-1]))
         c_off.append(c_off[-1] + len(crv[-1]))
+        l_off.append(l_off[-1] + len(lns[-1]))
     with open(path, 'wb') as fh:
         np.savez_compressed(
             fh, kind=np.array([e[0] for e in entries]),
@@ -2491,6 +2516,8 @@ def write_baked(entries, path=None):
             info=np.array(info, np.int64).reshape(-1, 4),
             p_off=np.array(p_off, np.int64),
             c_off=np.array(c_off, np.int64),
+            lines=np.concatenate(lns) if lns else np.zeros((0, 4)),
+            l_off=np.array(l_off, np.int64),
             solver=np.array(solver_fingerprint()))
     global _baked
     _baked = None
@@ -2532,8 +2559,93 @@ def singular_analysis(kind, mu=1.3, fold=3, **params):
     hit = baked_analyses().get(field_fingerprint(kind, mu, fold,
                                                  **params))
     if hit is not None:
-        return hit[1:]
+        return hit[1:5]
     return _solve_singular(kind, mu, fold, ANALYSIS_MAX_PATHS, **params)
+
+
+def singular_lines(kind, mu=1.3, fold=3, **params):
+    """The traced real singular curves of a preset, from the baked table:
+    an (N,4) array of rows (x, y, z, naked), one polyline after another
+    with a row of NaN between them -- or None when the table has none
+    for this field (tracing is a bake-time job; it takes too long to run
+    inside Blender)."""
+    hit = baked_analyses().get(field_fingerprint(kind, mu, fold,
+                                                 **params))
+    return None if hit is None else hit[5]
+
+
+def _solve_curves(kind, mu, fold, **params):
+    """Trace a preset's real singular curves (surfaces.singular_curves)
+    in its default clip region, packed as `singular_lines` returns."""
+    field = _field_of(kind, mu, fold, **params)
+    deg = _singular().poly_degree(field)
+    if not deg:
+        return np.zeros((0, 4))
+    shape, r = _clip_of(kind, 0.0, **params)
+    rows = []
+    for poly, naked in _curves().real_singular_curves(field, deg, shape,
+                                                      r, slices=12):
+        if rows:
+            rows.append(np.full((1, 4), np.nan))
+        rows.append(np.column_stack([poly, naked.astype(float)]))
+    return np.vstack(rows) if rows else np.zeros((0, 4))
+
+
+def _unpack_lines(L):
+    """Packed rows -> list of ((K,3) points, (K,) naked flags)."""
+    L = np.asarray(L, float).reshape(-1, 4)
+    out, cur = [], []
+    for row in L:
+        if np.isnan(row[0]):
+            if cur:
+                out.append(np.array(cur))
+            cur = []
+        else:
+            cur.append(row)
+    if cur:
+        out.append(np.array(cur))
+    return [(a[:, :3], a[:, 3] > 0.5) for a in out]
+
+
+def _naked_runs(L, shape, r):
+    """The naked stretches of the traced curves inside the clip region,
+    as polylines: what the mesh cannot show and must be drawn."""
+    if shape == 'BALL':
+        inside = lambda X: np.linalg.norm(X, axis=-1) <= r
+    else:
+        inside = lambda X: np.abs(X).max(axis=-1) <= r
+    runs = []
+    for P, naked in _unpack_lines(L):
+        keep = naked & inside(P)
+        i = 0
+        while i < len(P):
+            if not keep[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(P) and keep[j + 1]:
+                j += 1
+            seg = [P[k] for k in range(i, j + 1)]
+            # extend each end to the clip boundary where it leaves there
+            for end, nxt in ((i, i - 1), (j, j + 1)):
+                if 0 <= nxt < len(P) and naked[nxt] and not inside(P[nxt]):
+                    a, b = P[end], P[nxt]
+                    lo, hi = 0.0, 1.0
+                    for _ in range(40):
+                        m = 0.5 * (lo + hi)
+                        if inside(a + m * (b - a)):
+                            lo = m
+                        else:
+                            hi = m
+                    q = a + lo * (b - a)
+                    if end == i:
+                        seg.insert(0, q)
+                    else:
+                        seg.append(q)
+            if len(seg) >= 2:
+                runs.append(np.array(seg))
+            i = j + 1
+    return runs
 
 
 def _solve_singular(kind, mu, fold, max_paths, **params):
@@ -2601,9 +2713,11 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
       pieces, piece_class, piece_open
                          per-triangle piece label, per-piece look-alike
                          class, per-piece "reaches the clip boundary"
-      real_curves        list of (2,3) segments: parts of the coordinate
-                         axes on the surface with no sheet through them
-                         (umbrella handles), which the mesh cannot show
+      real_curves        list of (K,3) polylines: naked singular curves,
+                         on the surface with no sheet through them
+                         (umbrella handles), which the mesh cannot show --
+                         traced anywhere when the preset's curves are
+                         baked, else found along the coordinate axes
       missing            (M,3) points of pieces the mesh does not contain
                          (only with `check_pieces`, BALL presets)
       info               dict: degree, paths, stalled, supported,
@@ -2624,7 +2738,8 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
         'apex': [int(a) for a in apex],
         'singular_curves': int(ncurve),
         'pieces': lab, 'piece_class': cls, 'piece_open': open_,
-        'real_curves': [tf(seg) for seg in real_curves],
+        'real_curves': [tf(seg) for seg
+                        in _split_nan(np.asarray(real_curves, float))],
         'missing': tf(missing),
         'info': {'degree': int(info[0]), 'paths': int(info[1]),
                  'stalled': int(info[2]), 'supported': bool(info[3]),
@@ -2636,7 +2751,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=6)
+@_geom_cache.memoise(version=8)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
@@ -2647,6 +2762,23 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                                                   **params)
     inside = _in_region(P, shape, r, margin=1e-6)
     P, codes = P[inside], codes[inside]
+    # A point lying on a traced singular curve is a point OF the curve,
+    # not an isolated singularity: on curves along which F is very flat
+    # the solver's local tests cannot always tell, but the baked curves
+    # can (measured: such points sit within 0.008 of a curve, genuine
+    # isolated points 0.13 or more away, in clip radii of 1 to 4).
+    lines = singular_lines(kind, mu, fold, **params)
+    r0 = _clip_of(kind, 0.0, **params)[1]
+    if lines is not None and len(lines) and len(P):
+        polys = [q for q, _n in _unpack_lines(lines) if len(q) > 1]
+        if polys:
+            near = np.zeros(len(P), dtype=bool)
+            for q in polys:
+                near |= _curves()._seg_dist(P, q[:-1], q[1:]) <= 0.02 * r0
+            if np.any(near):
+                curve_pts = np.vstack([np.asarray(curve_pts, float)
+                                       .reshape(-1, 3), P[near]])
+                P, codes = P[~near], codes[~near]
     types = [SINGULAR_TYPES[int(c)] for c in codes]
     cell = 2.0 * r / (max(int(res), 1) * 2 ** max(0, int(refine)))
     apex = [-1] * len(P)
@@ -2689,8 +2821,9 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
         T = T[np.sort(first)]
     lab = (sp_mod.pieces(T) if len(T) and with_pieces
            else np.zeros(0, np.int64))
-    # slivers the mesher leaves along a singular curve are not pieces
-    if len(lab) and len(curve_pts):
+    # slivers the mesher leaves along a singular curve, or around a
+    # higher-order point such as a triple point, are not pieces
+    if len(lab) and (len(curve_pts) or 'degenerate' in types):
         lab = sp_mod.absorb_fragments(V, T, lab, field, cell)
     npc = int(lab.max()) + 1 if len(lab) else 0
     tol = 1e-6 * r
@@ -2704,11 +2837,20 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
         np.logical_or.at(open_, lab, tri_open)
     cls, _area = (sp_mod.piece_classes(V, T, lab, open_) if npc
                   else (np.zeros(0, int), None))
-    real_curves = (sp_mod.axis_real_curves(field, r, shape)
-                   if with_curves else [])
-    if shape == 'BALL':
-        real_curves = [_clip_segment_to_ball(s, r) for s in real_curves]
-        real_curves = [s for s in real_curves if s is not None]
+    real_curves = []
+    if with_curves:
+        L = singular_lines(kind, mu, fold, **params)
+        # the bake traced the default region with 15% to spare
+        if L is not None and r <= 1.15 * _clip_of(kind, 0.0, **params)[1]:
+            # traced by the bake: every naked singular curve, anywhere
+            real_curves = _naked_runs(L, shape, r)
+        else:
+            # live: naked curves along the coordinate axes only
+            real_curves = sp_mod.axis_real_curves(field, r, shape)
+            if shape == 'BALL':
+                real_curves = [_clip_segment_to_ball(s, r)
+                               for s in real_curves]
+                real_curves = [s for s in real_curves if s is not None]
     missing = np.zeros((0, 3))
     wstall, checked = 0, False
     if check_pieces and shape == 'BALL':
@@ -2719,14 +2861,34 @@ def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
             W = np.vstack([W, P]) if len(P) else W
             missing = sp_mod.missing_witnesses(W, V, 3.0 * cell)
     # carry everything into the fitted frame
-    rc = (np.array(real_curves, float).reshape(-1, 2, 3)
-          if len(real_curves) else np.zeros((0, 2, 3)))
+    # polylines packed one after another, a NaN row between them
+    rc = np.zeros((0, 3))
+    for k, seg in enumerate(real_curves):
+        seg = np.asarray(seg, float).reshape(-1, 3)
+        rc = np.vstack([rc, np.full((1, 3), np.nan), seg] if k else
+                       [rc, seg])
     return (V, T, P, codes, np.asarray(apex, np.int64), int(len(curve_pts)),
             lab, np.asarray(cls, np.int64), open_, rc,
             np.asarray(missing, float).reshape(-1, 3),
             np.array([int(info[0]), int(info[1]), int(info[2]),
                       int(info[3]), int(checked), int(wstall)], np.int64))
 
+
+
+def _split_nan(A):
+    """Rows separated by NaN rows -> list of arrays."""
+    A = np.asarray(A, float).reshape(-1, 3)
+    out, cur = [], []
+    for row in A:
+        if np.isnan(row[0]):
+            if cur:
+                out.append(np.array(cur))
+            cur = []
+        else:
+            cur.append(row)
+    if cur:
+        out.append(np.array(cur))
+    return out
 
 
 def _clip_segment_to_ball(seg, r):

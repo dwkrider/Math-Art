@@ -12,8 +12,13 @@ changed since the bake simply stops matching.  Re-run this after
 editing any preset's equation, clip region or declared defaults; the
 algebraic self-test names the presets whose entries are stale.
 
+For presets whose point solve finds a curve of singularities, the bake
+also traces the real singular curves (surfaces/singular_curves.py) and
+stores them as polylines: the operator draws their naked stretches.
+
 The table is also stamped with a fingerprint of the solver's code
-(surfaces/singular_points.py and the _solve_singular driver).  After a
+(surfaces/singular_points.py, surfaces/singular_curves.py and the
+_solve_singular / _solve_curves drivers).  After a
 solver change every entry counts as stale -- the self-test fails and a
 plain run of this script re-solves them all.
 
@@ -52,8 +57,8 @@ def main():
     if baked and not same_solver:
         print('solver changed since the last bake: re-solving everything')
     old = {}
-    for fp, (kind, P, C, Q, I) in A.baked_analyses().items():
-        old[kind] = (fp, (P, C, Q, I))
+    for fp, (kind, P, C, Q, I, L) in A.baked_analyses().items():
+        old[kind] = (fp, (P, C, Q, I, L))
 
     entries, todo, skipped = [], [], []
     for kind in A.PRESETS:
@@ -88,13 +93,19 @@ def main():
         t = time.time()
         res = A._solve_singular(kind, mu, fold, S.MAX_PATHS, **params)
         P, C, Q, I = res
+        # trace the real singular curves where the point solve saw one
+        L = (A._solve_curves(kind, mu, fold, **params) if len(Q)
+             else np.zeros((0, 4)))
+        res = (P, C, Q, I, L)
+        nl = int(np.isnan(L[:, 0]).sum()) + 1 if len(L) else 0
         counts = np.bincount(np.asarray(C, np.int64),
                              minlength=len(A.SINGULAR_TYPES))
-        print('  %-22s deg %2d  %s  curve pts %d  stalled %d  %.1fs'
+        print('  %-22s deg %2d  %s  curve pts %d  curves %d  stalled %d'
+              '  %.1fs'
               % (kind, deg,
                  ' '.join('%s %d' % (n, c) for n, c
                           in zip(A.SINGULAR_TYPES, counts) if c),
-                 len(Q), int(I[2]), time.time() - t), flush=True)
+                 len(Q), nl, int(I[2]), time.time() - t), flush=True)
         entries.append((kind, fp, res))
         # write as we go: an interrupted bake keeps what it finished
         A.write_baked(sorted(entries, key=lambda e: e[0]))

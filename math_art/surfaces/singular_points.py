@@ -181,17 +181,18 @@ def _solve(A, b):
 
 
 def track(target, start, X0, gamma, max_steps=4000, tol=1e-10,
-          diverge=1e7):
-    """Track H(x, t) = (1 - t) G(x) + gamma t S(x) from t = 1 to t = 0.
+          diverge=1e7, t0=1.0, t_end=0.0):
+    """Track H(x, t) = (1 - t) G(x) + gamma t S(x) from t = t0 to t_end.
 
     `target(X)` and `start(X)` return (value (P,n), Jacobian (P,n,n)).
     Adaptive RK4 predictor and Newton corrector, all paths at once with
     their own step sizes.  Returns (endpoints (P,n), status (P,)) where
     status is 'ok', 'infinite' or 'failed'; endpoints of singular
-    solutions come back as the best approximation reached."""
+    solutions come back as the best approximation reached (see
+    `endgame` for converging those properly)."""
     X = np.array(X0, dtype=complex)
     P = len(X)
-    t = np.ones(P)
+    t = np.full(P, float(t0))
     dt = np.full(P, 0.02)
     status = np.array(['run'] * P, dtype=object)
     streak = np.zeros(P, dtype=int)
@@ -216,7 +217,7 @@ def track(target, start, X0, gamma, max_steps=4000, tol=1e-10,
             break
         x0 = X[act]
         t0 = t[act]
-        h = np.minimum(dt[act], t0)              # never step past t = 0
+        h = np.minimum(dt[act], t0 - t_end)      # never step past t_end
         # RK4 in t (steps are negative: t decreases)
         k1 = velocity(x0, t0)
         k2 = velocity(x0 - 0.5 * h[:, None] * k1, t0 - 0.5 * h)
@@ -255,7 +256,7 @@ def track(target, start, X0, gamma, max_steps=4000, tol=1e-10,
         # bookkeeping
         big = np.linalg.norm(X[act], axis=1) > diverge
         status[act[big]] = 'infinite'
-        fin = act[(t[act] <= 0.0) & ~big]
+        fin = act[(t[act] <= t_end + 1e-15) & ~big]
         status[fin] = 'ok'
         tiny = act[(dt[act] < 1e-13) & (status[act] == 'run')]
         status[tiny] = 'failed'
@@ -270,6 +271,177 @@ def _newton(target, X, iters=6):
         ok = np.all(np.isfinite(dx), axis=1)
         X = X + np.where(ok[:, None], dx, 0.0)
     return X
+
+
+def homotopy(target, start, gamma):
+    """H(x, t) = (1 - t) G(x) + gamma t S(x) for complex t, as a function
+    returning (H, dH/dx, dH/dt) -- what `follow` and `endgame` take."""
+    def HJ(X, t):
+        G, JG = target(X)
+        S, JS = start(X)
+        a = (1.0 - t)[:, None]
+        b = (gamma * t)[:, None]
+        return (a * G + b * S, a[:, :, None] * JG + b[:, :, None] * JS,
+                -G + gamma * S)
+    return HJ
+
+
+def follow(HJ, X0, tfun, dtfun, tol=1e-10, max_steps=3000, h0=0.05,
+           hmax=0.25):
+    """Carry every solution of H(x, t(s)) = 0 from s = 0 to s = 1 along
+    one complex route t(s) shared by all paths (`dtfun` is dt/ds).  The
+    same adaptive RK4 + Newton scheme as `track`, parametrised by s so
+    the route may leave the real t axis.  Returns (X at s = 1, ok)."""
+    X = np.array(X0, dtype=complex)
+    P = len(X)
+    s = np.zeros(P)
+    h = np.full(P, float(h0))
+    run = np.ones(P, dtype=bool)
+    ok = np.zeros(P, dtype=bool)
+    streak = np.zeros(P, dtype=int)
+
+    def vel(Xs, ss):
+        _H, J, Ht = HJ(Xs, tfun(ss))
+        return -_solve(J, Ht * dtfun(ss)[:, None])
+
+    for _ in range(max_steps):
+        act = np.nonzero(run)[0]
+        if len(act) == 0:
+            break
+        x0, s0 = X[act], s[act]
+        hh = np.minimum(h[act], 1.0 - s0)
+        k1 = vel(x0, s0)
+        k2 = vel(x0 + 0.5 * hh[:, None] * k1, s0 + 0.5 * hh)
+        k3 = vel(x0 + 0.5 * hh[:, None] * k2, s0 + 0.5 * hh)
+        k4 = vel(x0 + hh[:, None] * k3, s0 + hh)
+        x1 = x0 + (hh[:, None] / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+        s1 = s0 + hh
+        good = np.all(np.isfinite(x1), axis=1)
+        conv = np.zeros(len(act), dtype=bool)
+        first = np.zeros(len(act))
+        t1 = tfun(s1)
+        for it in range(3):
+            Hv, J, _Ht = HJ(x1, t1)
+            dx = _solve(J, -Hv)
+            fin = np.all(np.isfinite(dx), axis=1)
+            good &= fin
+            dx = np.where(fin[:, None], dx, 0.0)
+            x1 = x1 + dx
+            nx = np.linalg.norm(dx, axis=1)
+            sc = 1.0 + np.linalg.norm(x1, axis=1)
+            if it == 0:
+                first = nx / sc
+            conv |= nx <= tol * 1e2 * sc
+        accept = good & conv & (first < 0.1)
+        ia = act[accept]
+        X[ia] = x1[accept]
+        s[ia] = s1[accept]
+        streak[ia] += 1
+        grow = ia[streak[ia] >= 3]
+        h[grow] = np.minimum(h[grow] * 2.0, hmax)
+        streak[grow] = 0
+        ir = act[~accept]
+        h[ir] *= 0.5
+        streak[ir] = 0
+        done = ia[s[ia] >= 1.0 - 1e-14]
+        ok[done] = True
+        run[done] = False
+        run[act[h[act] < 1e-12]] = False
+    return X, ok
+
+
+def endgame(HJ, X, t0=0.1, samples=8, max_cycle=64, shrink=0.5,
+            t_min=1e-13, tol=1e-10, diverge=1e7):
+    """The Cauchy endgame (Morgan, Sommese & Wampler 1991; Bertini's
+    default): finish paths whose endpoint is a SINGULAR solution, which
+    a straight track to t = 0 approaches ever more slowly and never
+    reaches.
+
+    Near t = 0 such a path is a Puiseux series in t^(1/c), so circling
+    t = 0 on |t| = t0 brings it back to its start only after c turns
+    (c is the winding or cycle number).  Over those c turns the mean of
+    equally spaced samples is the Cauchy integral of x(t) around the
+    origin, which is x(0): every other term of the series averages to
+    zero.  The circle stays a fixed distance from the singularity, so
+    the tracking is well conditioned however singular the endpoint.
+    The estimate is repeated on shrinking circles until two agree.
+
+    X are the paths' points at real t = t0.  Returns (endpoints, status
+    'ok' / 'infinite' / 'failed', cycle numbers)."""
+    X = np.array(X, dtype=complex)
+    P = len(X)
+    est = np.full(X.shape, np.nan + 0j)
+    prev = np.full(X.shape, np.nan + 0j)
+    status = np.array(['run'] * P, dtype=object)
+    cyc = np.zeros(P, dtype=int)
+    tk = float(t0)
+    step = 2.0 * np.pi / samples
+    while tk >= t_min:
+        act = np.nonzero(status == 'run')[0]
+        if len(act) == 0:
+            break
+        start = X[act].copy()
+        cur = start.copy()
+        acc = np.zeros_like(cur)
+        n = np.zeros(len(act))
+        alive = np.ones(len(act), dtype=bool)
+        closed = np.zeros(len(act), dtype=bool)
+        c_here = np.zeros(len(act), dtype=int)
+        for turn in range(max_cycle):
+            for j in range(samples):
+                go = np.nonzero(alive & ~closed)[0]
+                if len(go) == 0:
+                    break
+                acc[go] += cur[go]
+                n[go] += 1
+                th = j * step
+
+                def tf(s, th=th):
+                    return tk * np.exp(1j * (th + s * step))
+
+                def dtf(s, th=th):
+                    return 1j * step * tk * np.exp(1j * (th + s * step))
+
+                Y, okk = follow(HJ, cur[go], tf, dtf, tol=tol)
+                cur[go] = Y
+                alive[go[~okk]] = False
+            go = np.nonzero(alive & ~closed)[0]
+            if len(go) == 0:
+                break
+            back = (np.linalg.norm(cur[go] - start[go], axis=1)
+                    <= 1e-6 * (1.0 + np.linalg.norm(start[go], axis=1)))
+            closed[go[back]] = True
+            c_here[go[back]] = turn + 1
+        status[act[~alive | ~closed]] = 'failed'
+        good = np.nonzero(alive & closed)[0]
+        ig = act[good]
+        est[ig] = acc[good] / n[good, None]
+        cyc[ig] = c_here[good]
+        nrm = np.linalg.norm(est[ig], axis=1)
+        status[ig[nrm > diverge]] = 'infinite'
+        agree = (np.linalg.norm(est[ig] - prev[ig], axis=1)
+                 <= 1e3 * tol * (1.0 + nrm))
+        status[ig[agree & (nrm <= diverge)]] = 'ok'
+        prev[ig] = est[ig]
+        # the rest move in along the real axis to the next circle
+        more = ig[status[ig] == 'run']
+        if len(more) == 0:
+            break
+        t_next = tk * shrink
+
+        def tf(s, a=tk, b=t_next):
+            return (a + s * (b - a)) + 0j * s
+
+        def dtf(s, a=tk, b=t_next):
+            return np.full(len(s), b - a, dtype=complex)
+
+        Y, okk = follow(HJ, X[more], tf, dtf, tol=tol)
+        X[more] = Y
+        status[more[~okk]] = 'failed'
+        tk = t_next
+    status[status == 'run'] = 'failed'
+    out = np.where(np.isfinite(est), est, X)
+    return out, status, cyc
 
 
 # ----------------------------------------------------------------------
@@ -306,9 +478,46 @@ def critical_points(field, degree, seed=1):
             J[:, i, i] = e * X[:, i] ** (e - 1)
         return S, J
 
-    pts, status = track(target, start, g, gamma)
+    return _track_with_endgame(target, start, g, gamma)
+
+
+T_ENDGAME = 0.1
+
+
+def _track_with_endgame(target, start, X0, gamma):
+    """Track to t = 0, finishing singular endpoints by the Cauchy endgame.
+
+    Every path is carried to t = T_ENDGAME and kept there; the ordinary
+    tracker then takes them on to t = 0.  A path that stalled on the way
+    (a singular endpoint: a triple point, a cusp, a point of a singular
+    curve) or that arrived where the Jacobian is numerically singular is
+    re-run from its kept point by `endgame`, which converges to such
+    endpoints instead of crawling at them."""
+    mid, st1 = track(target, start, X0, gamma, t_end=T_ENDGAME)
+    pts, status = mid.copy(), st1.copy()
+    go = np.nonzero(st1 == 'ok')[0]
+    if len(go):
+        p2, s2 = track(target, start, mid[go], gamma, t0=T_ENDGAME)
+        pts[go], status[go] = p2, s2
     ok = status == 'ok'
     pts[ok] = _newton(target, pts[ok], iters=4)
+    redo = (st1 == 'ok') & (status == 'failed')
+    if np.any(ok):
+        _G, J = target(pts[ok])
+        with np.errstate(all='ignore'):
+            sv = np.linalg.svd(J, compute_uv=False)
+        bad = ~(sv[:, -1] > 1e-8 * np.maximum(sv[:, 0], 1e-300))
+        redo[np.nonzero(ok)[0][bad]] = True
+    ir = np.nonzero(redo)[0]
+    if len(ir):
+        e_pts, e_st, _c = endgame(homotopy(target, start, gamma), mid[ir],
+                                  t0=T_ENDGAME)
+        fin = e_st == 'ok'
+        pts[ir[fin]] = e_pts[fin]
+        status[ir[fin]] = 'ok'
+        status[ir[e_st == 'infinite']] = 'infinite'
+        keep = ir[e_st == 'failed']
+        status[keep] = np.where(status[keep] == 'ok', 'ok', 'failed')
     return pts, status
 
 
@@ -344,27 +553,54 @@ def _real_polish(field, degree, P, iters=8):
     cusp-type point (where the Jacobian drops rank) onto the singular
     set, linearly."""
     P = np.array(P, dtype=float)
+    if len(P) == 0:
+        return P
+    live = np.ones(len(P), dtype=bool)
+    F, G, H, _s = taylor2(field, P.astype(complex), degree)
+    r = np.concatenate([F.real[:, None], G.real], axis=1)       # (P,4)
     for _ in range(iters):
-        F, G, H, _s = taylor2(field, P.astype(complex), degree)
-        r = np.concatenate([F.real[:, None], G.real], axis=1)   # (P,4)
+        idx = np.nonzero(live)[0]
+        if len(idx) == 0:
+            break
         J = np.concatenate([G.real[:, None, :], H.real], axis=1)  # (P,4,3)
-        for i in range(len(P)):
+        Q = P.copy()
+        for i in idx:
             dx = np.linalg.lstsq(J[i], -r[i], rcond=1e-12)[0]
             if np.all(np.isfinite(dx)):
-                P[i] += dx
+                Q[i] += dx
+        F2, G2, H2, _s = taylor2(field, Q[idx].astype(complex), degree)
+        r2 = np.concatenate([F2.real[:, None], G2.real], axis=1)
+        # keep a step only if it lowers the residual: at a point where
+        # the whole Jacobian vanishes (a triple point) an unguarded step
+        # walks AWAY from the accurate point the tracker delivered
+        better = (np.linalg.norm(r2, axis=1)
+                  < np.linalg.norm(r[idx], axis=1))
+        ib = idx[better]
+        P[ib], r[ib] = Q[ib], r2[better]
+        G[ib], H[ib] = G2[better], H2[better]
+        live[idx[~better]] = False
     return P
 
 
-def classify(field, degree, P, rel=1e-6):
-    """Type each real singular point by its Hessian."""
+def classify(field, degree, P, rel=1e-4):
+    """Type each real singular point by its Hessian.  An eigenvalue under
+    `rel` of the largest counts as zero: a point polished onto a
+    degenerate singularity carries position noise of order 1e-6 to 1e-5,
+    which shows up in the Hessian at about that relative size."""
     out = []
     if len(P) == 0:
         return out
-    _F, _G, H, _s = taylor2(field, np.asarray(P, complex), degree)
+    P = np.asarray(P, float).reshape(-1, 3)
+    _F, _G, H, sc = taylor2(field, P.astype(complex), degree)
+    h = 0.5 * (1.0 + np.abs(P).max(axis=1))
     for i in range(len(P)):
         ev = np.linalg.eigvalsh(0.5 * (H[i].real + H[i].real.T))
         big = np.abs(ev).max()
-        rank = int(np.sum(np.abs(ev) > rel * max(big, 1e-300)))
+        # ...and under 1e-6 of the field's own second-derivative scale:
+        # at a triple point the whole Hessian is noise, and judged only
+        # against its own largest eigenvalue it would look full rank
+        floor = max(rel * big, 1e-6 * sc[i] / h[i] ** 2, 1e-300)
+        rank = int(np.sum(np.abs(ev) > floor))
         if big == 0.0:
             rank = 0
         if rank == 3:
@@ -453,7 +689,7 @@ def _on_singular_curve(field, degree, p, H, step):
             if delta < 1e-9:
                 break
     if best > 1e-6 * scale:
-        return False
+        return _sphere_probe(field, degree, p, step)
     for sgn in (1.0, -1.0):
         q = _real_polish(field, degree, [p + sgn * step * n], iters=12)[0]
         F, G, _H, sc = taylor2(field, q[None, :].astype(complex), degree)
@@ -461,7 +697,52 @@ def _on_singular_curve(field, degree, p, H, step):
         if (np.linalg.norm(q - p) > 0.3 * step
                 and np.isfinite(res) and res < 1e-6):
             return True
-    return False
+    return _sphere_probe(field, degree, p, step)
+
+
+def _sphere_probe(field, degree, p, step, starts=64, iters=80):
+    """Local dimension test: does the real singular set cross a small
+    sphere around p?
+
+    A curve of singular points through p meets the sphere |x - p| = rho
+    in at least two points; an isolated singular point leaves the
+    sphere's intersection with the singular set empty.  Gauss-Newton on
+    [F; grad F; |x - p|^2 - rho^2] from a spread of starts on the sphere
+    looks for those crossings -- the real-arithmetic counterpart of the
+    sphere slice Bertini_real takes around a point.  This is what
+    catches curves along which the Hessian has rank 1 (two sheets
+    tangent along a line, or a cuspidal edge): there the second-order
+    test above sees a whole null plane and cannot pick the direction."""
+    p = np.asarray(p, float)
+    rho = float(step)
+    k = np.arange(starts) + 0.5
+    th = np.arccos(1 - 2 * k / starts)
+    ph = np.pi * (1 + 5 ** 0.5) * k
+    D = np.stack([np.cos(ph) * np.sin(th), np.sin(ph) * np.sin(th),
+                  np.cos(th)], axis=1)
+    X = p[None, :] + rho * D
+    _F0, _G0, _H0, sc = taylor2(field, p[None, :].astype(complex), degree)
+    ref = max(float(sc[0]), 1e-300)
+    for _ in range(iters):
+        F, G, H, _s = taylor2(field, X.astype(complex), degree)
+        d = X - p[None, :]
+        r = np.concatenate([F.real[:, None] / ref, G.real * rho / ref,
+                            ((d * d).sum(axis=1) - rho * rho)[:, None]
+                            / (rho * rho)], axis=1)            # (S,5)
+        J = np.concatenate([G.real[:, None, :] / ref,
+                            H.real * rho / ref,
+                            2.0 * d[:, None, :] / (rho * rho)], axis=1)
+        dx = np.empty_like(X)
+        for i in range(len(X)):
+            dx[i] = np.linalg.lstsq(J[i], -r[i], rcond=1e-12)[0]
+        dx = np.where(np.isfinite(dx), dx, 0.0)
+        X = X + dx
+    F, G, _H, _s = taylor2(field, X.astype(complex), degree)
+    d = np.linalg.norm(X - p[None, :], axis=1)
+    on = ((np.abs(F) <= 1e-9 * ref) & (np.linalg.norm(G, axis=1) * rho
+                                        <= 1e-7 * ref)
+          & (np.abs(d - rho) <= 1e-3 * rho))
+    return bool(np.any(on))
 
 
 def singular_points(field, degree=None, seed=1, radius=np.inf):
@@ -526,20 +807,57 @@ def singular_points(field, degree=None, seed=1, radius=np.inf):
                                      <= 1e-5 * sc)
     cand = cand[on]
     H = H[on].real
+    sc = sc[on]
     if len(cand) == 0:
         return _finish(out, [], [], [], rec_pts, rec_typ, stall_curve)
     keep = _dedupe(cand, 1e-6)
     cand, H = cand[keep], H[keep]
     types = classify(field, degree, cand)
     pts, typ, curve = [], [], []
-    for p, h_, ty in zip(cand, H, types):
+    for p, h_, ty, s_ in zip(cand, H, types, sc[keep]):
+        step = 1e-2 * (1 + np.linalg.norm(p))
         if ty in ('cusp', 'degenerate') and _on_singular_curve(
-                field, degree, p, h_, 1e-2 * (1 + np.linalg.norm(p))):
+                field, degree, p, h_, step):
             curve.append(p)
             continue
+        # a full-rank Hessian rules out a curve through p only if it is
+        # strong: where the whole Hessian is near zero (F vanishing to
+        # third order or more along a curve) the eigenvalue ratio is
+        # rounding noise, and the curve must be looked for directly
+        if ty in ('node', 'isolated'):
+            lam = np.abs(np.linalg.eigvalsh(0.5 * (h_ + h_.T))).min()
+            if (lam * step * step <= 1e-5 * max(float(s_), 1e-300)
+                    and _sphere_probe(field, degree, p, step)):
+                curve.append(p)
+                continue
         pts.append(p)
         typ.append(ty)
+    pts, typ = _drop_satellites(pts, typ)
     return _finish(out, pts, typ, curve, rec_pts, rec_typ, stall_curve)
+
+
+def _drop_satellites(pts, typ, rel=2e-3):
+    """Drop nodes and cusps crowding a degenerate (rank-0 or rank-1)
+    point.  A triple point is a solution of grad F = 0 of multiplicity
+    eight; in floating point some of those eight solutions come apart
+    into critical points a few 1e-4 away whose critical values are tiny
+    but not zero -- they are the triple point, not singularities of
+    their own."""
+    if not pts:
+        return pts, typ
+    P = np.asarray(pts, float)
+    deg = np.array([t == 'degenerate' for t in typ])
+    if not np.any(deg):
+        return pts, typ
+    D = P[deg]
+    keep = []
+    for i, (p, t) in enumerate(zip(P, typ)):
+        if not deg[i]:
+            d = np.linalg.norm(D - p[None, :], axis=1).min()
+            if d <= rel * (1.0 + np.linalg.norm(p)):
+                continue
+        keep.append(i)
+    return [pts[i] for i in keep], [typ[i] for i in keep]
 
 
 def _stall_clusters(field, degree, S, size=3):
@@ -1307,6 +1625,55 @@ def _selftest():
         ok &= bool(cond)
         print("singular_points: %-52s %s %s"
               % (name, 'OK' if cond else 'FAIL', info))
+
+    # the Cauchy endgame on a system whose only root is singular: the
+    # (x-1)^2 = 0, y^3 = 0 factors give paths of cycle number 2 and 3,
+    # which a straight track to t = 0 never reaches
+    def tgt(X):
+        x, y, z = X.T
+        G = np.stack([(x - 1) ** 2, y ** 3, z - 0.5], axis=1)
+        J = np.zeros((len(X), 3, 3), complex)
+        J[:, 0, 0] = 2 * (x - 1)
+        J[:, 1, 1] = 3 * y ** 2
+        J[:, 2, 2] = 1.0
+        return G, J
+
+    def st(X):
+        x, y, z = X.T
+        S = np.stack([x ** 2 - 2, y ** 3 - 1, z - 1], axis=1)
+        J = np.zeros((len(X), 3, 3), complex)
+        J[:, 0, 0] = 2 * x
+        J[:, 1, 1] = 3 * y ** 2
+        J[:, 2, 2] = 1.0
+        return S, J
+
+    s2, s3 = np.array([1, -1]) * 2 ** 0.5, _ring(3)
+    X0 = np.array([[a, b, 1.0] for a in s2 for b in s3], complex)
+    gam = np.exp(0.7j)
+    _X, st0 = track(tgt, st, X0, gam)
+    Xe, ste = _track_with_endgame(tgt, st, X0, gam)
+    err = np.abs(Xe - np.array([1.0, 0.0, 0.5])).max()
+    check("endgame: plain tracking stalls at the singular root",
+          not np.all(st0 == 'ok'))
+    check("endgame: all six paths reach (1, 0, 0.5)",
+          np.all(ste == 'ok') and err < 1e-7, "err %.1e" % err)
+    _m, _s1 = track(tgt, st, X0, gam, t_end=T_ENDGAME)
+    _e, _s, cyc = endgame(homotopy(tgt, st, gam), _m)
+    check("endgame: cycle number 6 = lcm(2, 3) on every path",
+          np.all(cyc == 6), str(sorted(set(cyc.tolist()))))
+
+    # rank-1 Hessian along a singular line (Geisha's z-axis): the
+    # second-order test sees a null plane; the sphere probe finds the line
+    geisha = lambda x, y, z: (x * x * y * z + x * x * z * z
+                              - y ** 3 * z - y ** 3)
+    pg = np.array([0.0, 0.0, -1.0])
+    _F, _G, Hg, _s = taylor2(geisha, pg[None, :].astype(complex), 4)
+    check("sphere probe: Geisha's singular z-axis is a curve",
+          _on_singular_curve(geisha, 4, pg, Hg[0].real, 1e-2))
+    cusp_pt = lambda x, y, z: x * x + y ** 3 + z * z    # isolated A2
+    _F, _G, Hc, _s = taylor2(cusp_pt, np.zeros((1, 3), complex), 3)
+    check("sphere probe: an isolated A2 point is not a curve",
+          not _on_singular_curve(cusp_pt, 3, np.zeros(3), Hc[0].real, 1e-2))
 
     sphere = lambda x, y, z: x * x + y * y + z * z - 1.0
     check("degree of the sphere is 2", poly_degree(sphere) == 2)

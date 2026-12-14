@@ -25,8 +25,10 @@
 # surface's singularities, using numerical algebraic geometry. It finds
 # every complex solution of grad f = 0 by homotopy continuation, then
 # keeps the real ones and sorts them by their Hessian into nodes,
-# isolated points and cusps. Detected singular curves, such as the
-# Whitney umbrella's handle, are excluded from the count. The nodes are
+# isolated points and cusps; paths that end at a singular solution are
+# finished by the Cauchy endgame. Singular curves, such as the Whitney
+# umbrella's handle, are excluded from the count, and for the presets
+# they are traced through slices of the singular set. The nodes are
 # rebuilt as exact cone apices. Optional markers can be placed on them.
 # The real pieces between the nodes are labelled, so they can be coloured
 # by piece, by look-alike class or by bounded versus clipped. Real
@@ -65,6 +67,13 @@
 #   sets", Acta Appl. Math. 125 (2013) 105-119; D. A. Brake et al.,
 #   "Algorithm 976: Bertini_real", ACM TOMS 44(1) (2017). See
 #   math_art/surfaces/singular_points.py.
+# - Singular endpoints and singular curves: A. P. Morgan, A. J. Sommese
+#   and C. W. Wampler, "Computing singular solutions to nonlinear
+#   analytic systems", Numer. Math. 58 (1991) 669-684 (the Cauchy
+#   endgame); A. J. Sommese, J. Verschelde and C. W. Wampler,
+#   "Numerical decomposition of the solution sets of polynomial systems
+#   into irreducible components", SIAM J. Numer. Anal. 38(6) (2001)
+#   2022-2046. See math_art/surfaces/singular_curves.py.
 # - Barth decic (345 nodes; 300 in the affine chart): W. Barth (1996),
 #   as cut at radius 2 by S. Amethyst's "Candygem Barth Decic".
 
@@ -539,10 +548,12 @@ if _IN_BLENDER:
         real_curves: BoolProperty(
             name="Real Curves and Points", default=False,
             description="Add the parts of the surface a mesh cannot "
-                        "show: curves on the coordinate axes with no "
-                        "sheet through them (umbrella handles) and "
-                        "isolated real points, as a thin tube and small "
-                        "spheres")
+                        "show: singular curves with no sheet through "
+                        "them (umbrella handles) and isolated real "
+                        "points, as a thin tube and small spheres. The "
+                        "curves are traced anywhere for the presets at "
+                        "their defaults; with edited parameters only "
+                        "those along the coordinate axes are found")
         check_pieces: BoolProperty(
             name="Check Pieces", default=False,
             description="Verify that the mesh contains every connected "
