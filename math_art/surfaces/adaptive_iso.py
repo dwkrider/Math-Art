@@ -24,10 +24,11 @@
 #      times the base pass instead of 8 times.
 #
 #   2. EXACT VERTEX PLACEMENT.  Every crossing edge gets its vertex
-#      from bisection of the actual field along the edge (plus one
-#      guarded secant step) instead of linear interpolation.  Vertices
-#      then satisfy F = 0 to ~1e-9 of an edge length, which is the
-#      quantity that decides whether the mesh looks like the surface.
+#      from a bracketed root solve of the actual field along the edge
+#      (Anderson-Bjorck false position, guarded by bisection) instead
+#      of linear interpolation.  Vertices then satisfy F = 0 to ~1e-9
+#      of an edge length, which is the quantity that decides whether
+#      the mesh looks like the surface.
 #
 # NO CRACKS, BY CONSTRUCTION.  Every retained cell is refined to the
 # SAME final depth, and all samples live on one global fine lattice
@@ -54,6 +55,9 @@
 # - T. Ju, F. Losasso, S. Schaefer and J. Warren, "Dual contouring of
 #   Hermite data", SIGGRAPH 2002 -- the alternative sharp-feature
 #   extractor considered and (for now) not used; see the header note.
+# - N. Anderson and A. Bjorck, "A new high order method of regula
+#   falsi type for computing a root of an equation", BIT 13 (1973)
+#   253-264 -- the vertex-placement solver.
 
 import numpy as np
 
@@ -395,13 +399,32 @@ def _extract(grid, ci, cj, ck, cvals):
 
 def _place(grid, keys, polish, iters):
     """One vertex per unique lattice edge.  Linear interpolation of the
-    corner samples when polish is off; otherwise bisection of the
-    ACTUAL field along the edge -- `iters` halvings, then one secant
-    step inside the final bracket -- which pins the vertex onto F = 0
-    to ~1e-9 of an edge length however nonlinear the field is.
-    Bisection rather than a pure secant scheme because the bracket is
-    guaranteed (edge keys exist only where the corner signs differ)
-    and halving is immune to the vanishing gradients around nodes."""
+    corner samples when polish is off; otherwise a bracketed root solve
+    of the ACTUAL field along the edge, shrinking the bracket to
+    2**-iters of the edge, then one secant step inside it -- which pins
+    the vertex onto F = 0 to ~1e-9 of an edge length however nonlinear
+    the field is.
+
+    The solve is false position with the Anderson-Bjorck modification
+    (Anderson and Bjorck 1973), run on all edges at once: each step
+    takes the root of the chord across the bracket, and the end that
+    step did not replace has its working value rescaled so the next
+    chord swings across the root.  Plain false position would leave
+    that end stuck and crawl in from one side; with the rescaling the
+    bracket collapses superlinearly (order ~1.7).  Over a lattice edge
+    a polynomial is nearly linear, so a crossing typically converges in
+    3-5 field evaluations where plain bisection needs `iters`.
+
+    An edge stops when its bracket reaches 2**-iters (then the secant
+    step, from TRUE end values), so the vertex error is bounded by the
+    bracket however flat the crossing; no residual-based early exit,
+    which a high-order crossing would fool.  It stays bracketed
+    throughout (edge keys exist only where the corner signs differ),
+    and a step that fails to halve the bracket width of three steps
+    earlier is replaced by a bisection, so the worst case degrades to
+    bisection's guarantee rather than stalling.  Edges are dropped from
+    the working arrays as they finish, so late passes touch only the
+    stragglers."""
     mn, mx = np.divmod(keys, grid.npt)
     ax, ay, az = grid.coords(mn)
     bx, by, bz = grid.coords(mx)
@@ -411,28 +434,92 @@ def _place(grid, keys, polish, iters):
         t = va / (va - vb)
         return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
                          az + t * (bz - az)], axis=-1)
-    sn = va < 0.0
-    ta = np.zeros(len(keys))
-    tb = np.ones(len(keys))
-    fa, fb = va, vb
-    for _ in range(int(iters)):
-        t = 0.5 * (ta + tb)
-        ft = grid.raw(ax + t * (bx - ax), ay + t * (by - ay),
-                      az + t * (bz - az))
-        same = (ft < 0.0) == sn
-        ta = np.where(same, t, ta)
-        fa = np.where(same, ft, fa)
-        tb = np.where(same, tb, t)
-        fb = np.where(same, fb, ft)
-    # one secant step across the final bracket, clamped into it; where
-    # the values degenerate (fa == fb around a node) keep the midpoint
-    with np.errstate(divide='ignore', invalid='ignore'):
-        ts = ta - fa * (tb - ta) / (fb - fa)
-    t = np.where(np.isfinite(ts) & (ts >= ta) & (ts <= tb),
-                 ts, 0.5 * (ta + tb))
+    n = len(keys)
+    tol = 0.5 ** int(iters)     # bracket width (edge fractions)
+    out = np.empty(n)
+    # compact working arrays for the edges still being solved; each pass
+    # drops the finished ones, so late passes touch only stragglers
+    idx = np.arange(n)
+    p0 = np.stack([ax, ay, az], axis=-1)
+    dv = np.stack([bx - ax, by - ay, bz - az], axis=-1)
+    neg = va < 0.0
+    ta = np.zeros(n)
+    tb = np.ones(n)
+    fa = va.copy()              # TRUE field values at the bracket ends
+    fb = vb.copy()
+    ga = va.copy()              # working values: the rescaled copies
+    gb = vb.copy()              # used only to aim the chord
+    w1 = np.ones(n)             # bracket widths one, two and three
+    w2 = np.ones(n)             # steps back (for the halving guard)
+    w3 = np.full(n, 2.0)
+    # a bisection is forced at least every third step, so 3 * iters
+    # passes always reach tol; the cap only bounds a pathological field
+    for _ in range(3 * int(iters) + 3):
+        if not len(idx):
+            break
+        w = tb - ta
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ts = ta - ga * w / (gb - ga)
+        bis = (~np.isfinite(ts) | (ts <= ta) | (ts >= tb)
+               | (w > 0.5 * w3))
+        t = np.where(bis, 0.5 * (ta + tb), ts)
+        q = p0 + t[:, None] * dv
+        ft = grid.raw(q[:, 0], q[:, 1], q[:, 2])
+        mv = (ft < 0.0) == neg
+        nb = ~mv
+        # Anderson-Bjorck: the end the step did NOT replace has its
+        # working value scaled by m = 1 - f(t) / f(replaced end), i.e.
+        # by how much this step shrank the residual on the moving side
+        # (0.5, the Illinois factor, when that ratio is not usable).
+        # This swings the next chord across the root, so the kept end
+        # moves too and the bracket collapses superlinearly.  Chord
+        # steps only: after a bisection the ratio says nothing.
+        with np.errstate(divide='ignore', invalid='ignore'):
+            m = 1.0 - ft / np.where(mv, ga, gb)
+        m = np.where(np.isfinite(m) & (m > 0.0), m, 0.5)
+        ch = ~bis
+        gb[mv & ch] *= m[mv & ch]
+        ga[nb & ch] *= m[nb & ch]
+        ta[mv] = t[mv]
+        fa[mv] = ft[mv]
+        ga[mv] = ft[mv]
+        tb[nb] = t[nb]
+        fb[nb] = ft[nb]
+        gb[nb] = ft[nb]
+        w3, w2, w1 = w2, w1, tb - ta
+        # finished when the bracket is at tol (then a secant step) or
+        # the step landed exactly on F = 0.  Deliberately no early exit
+        # on a small residual ("|F| over the chord slope is tiny"): at
+        # a flat, high-order crossing a tiny residual can sit far from
+        # the root, and only the bracket width bounds the error.  It
+        # costs nothing measurable -- the rescaled chords collapse the
+        # bracket about as fast as they shrink the residual.
+        at_t = ft == 0.0
+        done = at_t | (w1 <= tol)
+        if done.any():
+            out[idx[done]] = np.where(
+                at_t[done], t[done],
+                _secant(ta[done], tb[done], fa[done], fb[done]))
+            keep = ~done
+            idx, p0, dv, neg = idx[keep], p0[keep], dv[keep], neg[keep]
+            ta, tb, fa, fb = ta[keep], tb[keep], fa[keep], fb[keep]
+            ga, gb = ga[keep], gb[keep]
+            w1, w2, w3 = w1[keep], w2[keep], w3[keep]
+    if len(idx):
+        out[idx] = _secant(ta, tb, fa, fb)
+    t = out
     return np.stack([ax + t * (bx - ax), ay + t * (by - ay),
                      az + t * (bz - az)], axis=-1)
 
+
+def _secant(ta, tb, fa, fb):
+    """One secant step across a final bracket, from TRUE end values,
+    clamped into it; where the values degenerate (fa == fb around a
+    node) the midpoint is kept."""
+    with np.errstate(divide='ignore', invalid='ignore'):
+        ts = ta - fa * (tb - ta) / (fb - fa)
+    return np.where(np.isfinite(ts) & (ts >= ta) & (ts <= tb),
+                    ts, 0.5 * (ta + tb))
 
 def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
             polish=True, iters=14, nudge=1e-9):
@@ -571,6 +658,28 @@ def _selftest():
     ok &= good
     print("adaptive_iso: cone rim lies on the clip box (%d rim edges) "
           "%s" % (len(rim), 'OK' if good else 'FAIL'))
+
+    # 4. flat crossings: roots of order 5 and 9, where chord steps make
+    # almost no progress and the bisection guard has to carry the
+    # solve.  Every vertex must land inside the guaranteed 2**-iters
+    # bracket (iters = 14) around the plane x = r.  nudge = 0 isolates
+    # the solver: the default absolute nudge (1e-9) flips the sign of
+    # corner samples this flat near the root and moves the crossing to
+    # the wrong edge before the solver ever runs.
+    h = 2.0 / 16
+    err = 0.0
+    for order in (5, 9):
+        for r0 in (-0.3111, 0.0123, 0.1234, 0.377):
+            f = lambda X, Y, Z, r0=r0, order=order: (X - r0) ** order
+            V, T = contour(f, (-1.0,) * 3, (1.0,) * 3, 16, depth=0,
+                           nudge=0.0)
+            err = max(err, float(np.abs(V[:, 0] - r0).max()) / h
+                      if len(T) else 1.0)
+    good = err <= 0.5 ** 14
+    ok &= good
+    print("adaptive_iso: flat order-5/9 crossings placed to %.1e of an "
+          "edge (bound %.1e) %s" % (err, 0.5 ** 14,
+                                     'OK' if good else 'FAIL'))
 
     if not ok:
         raise AssertionError("adaptive_iso self-test failed")

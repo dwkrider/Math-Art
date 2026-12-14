@@ -10,9 +10,9 @@
 # each famous for the singularities it achieves.  Contoured by marching
 # tetrahedra, which cannot produce the ambiguous cases marching cubes
 # can -- via `surfaces.adaptive_iso`, which concentrates the samples
-# near the level set and pins every vertex onto F = 0 by bisection
-# (see that module's header for why a uniform grid with linear
-# interpolation was not good enough for these surfaces' nodes).
+# near the level set and pins every vertex onto F = 0 by a bracketed
+# root solve (see that module's header for why a uniform grid with
+# linear interpolation was not good enough for these surfaces' nodes).
 #
 # Ball-clipped presets are cut exactly at the sphere, with the rim
 # vertices on both F = 0 and |x| = r. `build_algebraic_analysed` adds
@@ -2356,8 +2356,8 @@ def build_algebraic(kind, res, mu=1.3, clip=0.0, scale=1.0, fold=3,
     doublings of the cells near the level set (adaptive_iso.contour)
     then decide how finely it is meshed, at a cost proportional to
     surface area rather than volume, and every vertex is pinned onto
-    F = 0 by bisection along its lattice edge.  `refine=0` still
-    differs from the pre-adaptive extractor in that one way -- exact
+    F = 0 by a bracketed root solve along its lattice edge.  `refine=0`
+    still differs from the pre-adaptive extractor in that one way -- exact
     vertices instead of linear interpolation.
 
     The extractor simply leaves the level set open where it crosses
