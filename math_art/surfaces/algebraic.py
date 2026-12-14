@@ -1803,8 +1803,9 @@ def _vstr_lambda(d):
 def _vstr_R(d, x, y):
     v = 1.0
     if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
-        v = np.ones_like(np.asarray(x, dtype=float)
-                         + np.asarray(y, dtype=float))
+        # follow the inputs' dtype: complex points must stay complex
+        # (the singular-point solver probes the field off the reals)
+        v = np.ones_like(np.asarray(x) * 1.0 + np.asarray(y) * 1.0)
     for j in range(int(d)):
         a = 2.0 * math.pi * j / d
         v = v * (math.cos(a) * x + math.sin(a) * y - 1.0)
@@ -1813,7 +1814,7 @@ def _vstr_R(d, x, y):
 
 def _vstr_That(d, z):
     """Chebyshev T_d normalised to critical values {0, 1}."""
-    z = np.asarray(z, dtype=float)
+    z = np.asarray(z) * 1.0        # float, or complex if z is
     t0, t1 = np.ones_like(z), z
     for _ in range(int(d) - 1):
         t0, t1 = t1, 2.0 * z * t1 - t0
@@ -1955,16 +1956,19 @@ _SYM_NODES = (
 
 
 def _f_symmetroid(x, y, z, mu):
-    xs = np.asarray(x, dtype=float)
-    M = np.zeros(xs.shape + (4, 4)) if xs.shape else np.zeros((4, 4))
+    # dtype follows the inputs: complex points must stay complex (the
+    # singular-point solver probes the field off the reals)
+    dt = np.result_type(np.asarray(x), np.asarray(y), np.asarray(z), float)
+    xs = np.asarray(x, dtype=dt)
     A0, A1, A2, A3 = (np.asarray(A, dtype=float) for A in _SYM_MS)
     if xs.shape:
-        M = (np.multiply.outer(np.asarray(x, float), A0)
-             + np.multiply.outer(np.asarray(y, float), A1)
-             + np.multiply.outer(np.asarray(z, float), A2)
+        M = (np.multiply.outer(np.asarray(x, dt), A0)
+             + np.multiply.outer(np.asarray(y, dt), A1)
+             + np.multiply.outer(np.asarray(z, dt), A2)
              + np.multiply.outer(np.ones_like(xs), A3))
         return np.linalg.det(M)
-    return float(np.linalg.det(x * A0 + y * A1 + z * A2 + A3))
+    d = np.linalg.det(x * A0 + y * A1 + z * A2 + A3)
+    return complex(d) if np.iscomplexobj(d) else float(d)
 
 
 _MATHWORLD = (
