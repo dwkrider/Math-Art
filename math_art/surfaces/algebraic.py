@@ -2323,7 +2323,7 @@ def _clip_of(kind, clip=0.0, **params):
     return shape, r * float(params.get('size', 1.0))
 
 
-@_geom_cache.memoise(version=3)
+@_geom_cache.memoise(version=4)
 def _raw_algebraic(kind, res, mu, clip, fold, refine, **params):
     """The clipped level set in the preset's own coordinates."""
     shape, r = _clip_of(kind, clip, **params)
@@ -2636,7 +2636,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=5)
+@_geom_cache.memoise(version=6)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
