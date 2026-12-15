@@ -322,33 +322,140 @@ def layout_enumerate(host_key, n, which):
     return [(s, i) for i, s in enumerate(placed)], names
 
 
+# how pieces of each count may move when packed: a one-sided set holds
+# both mirror images, so its pieces may not be turned over; a fixed set
+# holds every orientation, so its pieces may not even turn
+MOTIONS = {'FREE': True, 'ONE_SIDED': False, 'FIXED': 'NONE'}
+
+_PER_UNIT = {'TRI': 2, 'HEX': 1, 'KITE': 6}
+
+
+def board_area(host_key, kind, w, h, d, mask=''):
+    """Cells in a board, without building it (None: not this host)."""
+    if host_key == 'CUBE':
+        return w * h * d
+    if host_key == 'SQUARE':
+        if kind == 'HOLED_SQUARE':
+            hs = h if 0 < h < w else 2
+            return w * w - hs * hs
+        if kind == 'MASK':
+            return sum(row.count('#') + row.count('x') + row.count('X')
+                       + row.count('1') + row.count('@')
+                       for row in mask.split('/'))
+        return w * h
+    if kind == 'HEXAGON':
+        if host_key == 'TRI':
+            return 6 * w * w
+        ring = 3 * w * w - 3 * w + 1
+        return ring * (6 if host_key == 'KITE' else 1)
+    return _PER_UNIT[host_key] * w * h
+
+
+def board_kind(host_key, kind):
+    """The board shape actually used for a host (the panel may hold a
+    choice that belongs to another host)."""
+    if host_key == 'CUBE':
+        return 'BOX'
+    if host_key == 'SQUARE':
+        return kind if kind in ('RECTANGLE', 'HOLED_SQUARE', 'MASK') \
+            else 'RECTANGLE'
+    return kind if kind in ('PARALLELOGRAM', 'HEXAGON') else 'PARALLELOGRAM'
+
+
+def fit_board(host_key, kind, w, h, d, want, multiple_of=None):
+    """The board dimensions nearest (w, h, d) whose area is `want` (or,
+    with `multiple_of`, any positive multiple of it).  None if no board
+    of this shape has such an area (e.g. 90 cells is not a square less
+    a centred square)."""
+    kind = board_kind(host_key, kind)
+    if kind == 'MASK':
+        return None
+    best = None
+    ds = range(1, 13) if kind == 'BOX' else (d,)
+    hs_ = (0,) if kind == 'HEXAGON' else range(1, 41)
+    for W in range(1, 41):
+        for H in hs_:
+            if kind == 'HOLED_SQUARE' and not (0 < H < W and
+                                              (W - H) % 2 == 0):
+                continue
+            for D in ds:
+                A = board_area(host_key, kind, W, H if H else h, D)
+                ok = (A > 0 and A % multiple_of == 0) if multiple_of \
+                    else A == want
+                if not ok:
+                    continue
+                cost = abs(W - w) + (abs(H - h) if H else 0) + abs(D - d)
+                dims = [W, H] + ([D] if kind == 'BOX' else [])
+                if kind in ('RECTANGLE', 'PARALLELOGRAM', 'BOX') and \
+                        min(dims) < 3:
+                    cost += 20             # slivers rarely pack
+                if best is None or cost < best[0]:
+                    best = (cost, W, H if H else h, D)
+    return None if best is None else best[1:]
+
+
 def layout_pack(host_key, n, which, kind, w, h, d, mask, repeat_piece,
-                seed, node_limit):
+                seed, node_limit, fit=False):
+    """Pack the pieces.  Returns (pieces, names, (w, h, d) used, note).
+    With `fit`, a board whose area does not suit the pieces is resized
+    to the nearest one that does."""
     shapes, names = piece_set(host_key, n, which)
+    kind = board_kind(host_key, kind)
+    size = len(shapes[0])
+    idx = min(max(repeat_piece, 1) - 1, len(shapes) - 1)
+    need = size * len(shapes)
+    area = board_area(host_key, kind, w, h, d, mask)
+    good = (area > 0 and area % size == 0) if repeat_piece \
+        else area == need
+    note = ""
+    if not good:
+        mult = size if repeat_piece else None
+        dims = fit_board(host_key, kind, w, h, d, need, mult)             if fit else None
+        base = {'HOLED_SQUARE': 'RECTANGLE', 'MASK': 'RECTANGLE',
+                'HEXAGON': 'PARALLELOGRAM'}.get(kind)
+        if fit and dims is None and base:
+            # no board of this shape has the right area (90 cells is no
+            # square less a centred square): use the plain shape instead
+            dims = fit_board(host_key, base, w, h, d, need, mult)
+            if dims is not None:
+                note = (f"no {kind.lower().replace('_', ' ')} board has "
+                        f"{need} cells, so a {base.lower()} was used; ")
+                kind = base
+        if dims is None:
+            fam = family_name(host_key, n)
+            what = (f"copies of a {size}-cell piece need a multiple of "
+                    f"{size} cells" if repeat_piece else
+                    f"the {len(shapes)} {which.lower().replace('_', '-')} "
+                    f"{fam}es cover {need} cells")
+            hint = "" if fit or kind == 'MASK' else \
+                "; turn on Fit Board to resize it automatically"
+            if fit and kind != 'MASK':
+                hint = "; no board of this shape has that many cells, " \
+                       "try another shape"
+            raise ValueError(f"{what}, but the board has {area}{hint}")
+        w, h, d = dims
+        note += (f"board resized to "
+                 f"{board_area(host_key, kind, w, h, d)} cells to fit the "
+                 f"pieces")
     cells = make_board(host_key, kind, w, h, d, mask)
     if not cells:
         raise ValueError("the board is empty")
+    motion = MOTIONS[which]
     if repeat_piece:
-        idx = min(repeat_piece - 1, len(shapes) - 1)
-        pk = Packing(host_key, [shapes[idx]], cells, each_once=False)
-        if len(cells) % len(shapes[idx]):
-            raise ValueError(f"{len(cells)} cells cannot be filled by "
-                             f"{len(shapes[idx])}-cell pieces")
+        pk = Packing(host_key, [shapes[idx]], cells, each_once=False,
+                     flip=motion)
     else:
-        pk = Packing(host_key, shapes, cells)
-        if not pk.area_ok:
-            raise ValueError(
-                f"{len(shapes)} {family_name(host_key, n)}es cover "
-                f"{pk.area} cells but the board has {len(cells)}")
+        pk = Packing(host_key, shapes, cells, flip=motion)
     sol = pk.solve(seed=seed, node_limit=node_limit)
     if sol is None:
         raise ValueError("no packing found (none exists, or the search "
-                         "limit was reached; try another seed)")
+                         "limit was reached; raise Search Limit or try "
+                         "another seed)")
     out = [(piece_cells, pi if not repeat_piece else j)
            for j, (pi, piece_cells) in enumerate(sol)]
     if repeat_piece:
         out = _colour_adjacent(host_key, out)
-    return out, names
+    return out, names, (w, h, d, kind), note
 
 
 def _colour_adjacent(host_key, pieces):
@@ -501,6 +608,12 @@ if _IN_BLENDER:
             default="#####/#####/##.##/#####/#####",
             description="Packing a drawn shape: rows separated by '/', "
                         "'#' for a cell, '.' for a gap")
+        fit_board: BoolProperty(
+            name="Fit Board", default=True,
+            description="Packing: when the board has the wrong number of "
+                        "cells for the pieces, resize it to the nearest "
+                        "board of the same shape that has the right "
+                        "number")
         repeat: BoolProperty(
             name="Copies of One Piece", default=False,
             description="Packing: fill the board with copies of one "
@@ -559,13 +672,17 @@ if _IN_BLENDER:
                        f" {family_name(host, n)}es")
                 return pieces, names, msg
             if self.mode == 'PACK':
-                pieces, names = layout_pack(
+                pieces, names, dims, note = layout_pack(
                     host, n, self.which, self.board, self.width,
                     self.height, self.depth, self.mask,
                     self.piece if self.repeat else 0, self.seed,
-                    self.node_limit)
-                return pieces, names, (f"packed {len(pieces)} pieces "
-                                       f"into the board")
+                    self.node_limit, fit=self.fit_board)
+                if note:            # show the board actually used
+                    self.width, self.height, self.depth, kind = dims
+                    if self.host != 'CUBE':
+                        self.board = kind
+                msg = f"packed {len(pieces)} pieces into the board"
+                return pieces, names, msg + (f"; {note}" if note else "")
             shapes, names = piece_set(host, n, self.which)
             idx = min(self.piece, len(shapes)) - 1
             shape = shapes[idx]
@@ -678,16 +795,34 @@ if _IN_BLENDER:
             if m == 'PACK':
                 col = lay.column(align=True)
                 col.prop(self, 'repeat')
+                kind = board_kind(self.host, self.board)
                 if self.host != 'CUBE':
                     col.prop(self, 'board')
-                if self.board == 'MASK' and self.host == 'SQUARE':
+                col = lay.column(align=True)
+                if kind == 'MASK':
                     col.prop(self, 'mask')
+                elif kind == 'HOLED_SQUARE':
+                    col.prop(self, 'width', text="Side")
+                    col.prop(self, 'height', text="Hole")
+                elif kind == 'HEXAGON':
+                    col.prop(self, 'width', text="Side")
                 else:
                     col.prop(self, 'width')
-                    if self.board != 'HEXAGON':
-                        col.prop(self, 'height')
-                    if self.host == 'CUBE':
+                    col.prop(self, 'height')
+                    if kind == 'BOX':
                         col.prop(self, 'depth')
+                col.prop(self, 'fit_board')
+                area = board_area(self.host, kind, self.width, self.height,
+                                  self.depth, self.mask)
+                try:
+                    shapes, _nm = piece_set(self.host, min(
+                        self.order, MAX_ORDER[self.host]), self.which)
+                    need = (f"a multiple of {len(shapes[0])}" if self.repeat
+                            else str(len(shapes) * len(shapes[0])))
+                    col.label(text=f"Board {area} cells, pieces need "
+                                   f"{need}")
+                except ValueError:
+                    pass
             if m == 'CORONA':
                 col = lay.column(align=True)
                 col.prop(self, 'levels')
@@ -771,20 +906,71 @@ def _selftest():
         if min(abs(d[0]), abs(d[1])) > 1e-9:
             raise AssertionError("an inset wall is not axis-parallel")
     # packing: pentominoes into 6 x 10 and the holed 8 x 8 square
-    pieces, _ = layout_pack('SQUARE', 5, 'FREE', 'RECTANGLE', 10, 6, 1,
-                            '', 0, 0, 5000000)
+    pieces, *_ = layout_pack('SQUARE', 5, 'FREE', 'RECTANGLE', 10, 6, 1,
+                             '', 0, 0, 5000000)
     if len(pieces) != 12:
         raise AssertionError("6 x 10 pentomino packing failed")
-    pieces, _ = layout_pack('SQUARE', 5, 'FREE', 'HOLED_SQUARE', 8, 2, 1,
-                            '', 0, 1, 5000000)
+    pieces, *_ = layout_pack('SQUARE', 5, 'FREE', 'HOLED_SQUARE', 8, 2, 1,
+                             '', 0, 1, 5000000)
     cells = sum(len(p) for p, _c in pieces)
     if cells != 60:
         raise AssertionError(f"holed square packing covers {cells}")
     # copies of one piece, drawn shape, recoloured so neighbours differ
-    pieces, _ = layout_pack('SQUARE', 3, 'FREE', 'MASK', 0, 0, 0,
-                            "###/###", 2, 0, 100000)
+    pieces, *_ = layout_pack('SQUARE', 3, 'FREE', 'MASK', 0, 0, 0,
+                             "###/###", 2, 0, 100000)
     if len(pieces) != 2:
         raise AssertionError("two L trominoes should fill a 3 x 2 mask")
+    # board_area agrees with the boards actually built
+    for host, kind, dims in (('SQUARE', 'RECTANGLE', (7, 4, 1)),
+                             ('SQUARE', 'HOLED_SQUARE', (8, 2, 1)),
+                             ('SQUARE', 'HOLED_SQUARE', (10, 4, 1)),
+                             ('TRI', 'PARALLELOGRAM', (3, 4, 1)),
+                             ('TRI', 'HEXAGON', (2, 0, 1)),
+                             ('HEX', 'PARALLELOGRAM', (3, 4, 1)),
+                             ('HEX', 'HEXAGON', (3, 0, 1)),
+                             ('KITE', 'HEXAGON', (2, 0, 1)),
+                             ('KITE', 'PARALLELOGRAM', (2, 2, 1)),
+                             ('CUBE', 'BOX', (2, 3, 4))):
+        built = len(make_board(host, kind, *dims, ''))
+        if built != board_area(host, kind, *dims):
+            raise AssertionError(f"{host} {kind} {dims}: built {built}, "
+                                 f"area says {board_area(host, kind, *dims)}")
+    # fitting: the reported case, 18 one-sided pentominoes (90 cells),
+    # has no holed square; a rectangle near 10 x 7 is found and packed
+    # without turning pieces over
+    if fit_board('SQUARE', 'HOLED_SQUARE', 10, 7, 1, 90) is not None:
+        raise AssertionError("90 = s^2 - h^2 has no centred solution")
+    if fit_board('SQUARE', 'HOLED_SQUARE', 10, 7, 1, 60) != (8, 2, 1):
+        raise AssertionError("60 cells should fit the 8 x 8 less 2 x 2")
+    dims = fit_board('SQUARE', 'RECTANGLE', 10, 7, 1, 90)
+    if dims[0] * dims[1] != 90:
+        raise AssertionError(f"rectangle fit {dims}")
+    pieces, _n, used, note = layout_pack('SQUARE', 5, 'FREE', 'RECTANGLE',
+                                         10, 7, 1, '', 0, 0, 5000000,
+                                         fit=True)
+    if used[:3] != (10, 6, 1) or not note:
+        raise AssertionError(f"12 pentominoes near 10 x 7 -> {used}")
+    try:
+        layout_pack('SQUARE', 5, 'FREE', 'RECTANGLE', 10, 7, 1, '', 0, 0,
+                    1000, fit=False)
+        raise AssertionError("an unfitted wrong-size board must be refused")
+    except ValueError as exc:
+        if "Fit Board" not in str(exc):
+            raise AssertionError("the refusal should point to Fit Board")
+    # the reported case: 18 one-sided pentominoes on a 10-side square
+    # with a 7 hole (51 cells).  No holed square has 90 cells, so the fit
+    # falls back to a rectangle near 10 x 7 -- and one-sided pieces are
+    # never turned over: each placed piece is a rotation of its own shape
+    pieces, _n, used, note = layout_pack('SQUARE', 5, 'ONE_SIDED',
+                                         'HOLED_SQUARE', 10, 7, 1, '', 0,
+                                         0, 2000000, fit=True)
+    if used[3] != 'RECTANGLE' or used[0] * used[1] != 90 or             len(pieces) != 18:
+        raise AssertionError(f"one-sided fallback packing {used}")
+    shapes, _n = piece_set('SQUARE', 5, 'ONE_SIDED')
+    host = HOSTS['SQUARE']
+    for cells, pi in pieces:
+        if host.free_key(cells, host.rotations) !=                 host.free_key(shapes[pi], host.rotations):
+            raise AssertionError("a one-sided piece was turned over")
     # coronas: a square ringed twice
     pieces, lvl = layout_corona('SQUARE', piece_set('SQUARE', 1)[0][0], 2,
                                 0, 200000)
@@ -799,6 +985,7 @@ def _selftest():
     if not truchet_strands(tri, 1):
         raise AssertionError("polyiamond decoration (k = 2) failed")
     print(f"polyform_generator: piece sets, five trays closed, inset, "
-          f"6x10 and 8x8-hole packings, coronas, decoration "
+          f"6x10 and 8x8-hole packings, board areas, fitting, one-sided "
+          f"motions, coronas, decoration "
           f"({time.time() - t0:.1f} s)")
     print("RESULT: OK")

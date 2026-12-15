@@ -177,9 +177,15 @@ def box_board(a, b, c):
 
 def placements(host_key, shape, board_cells, flip=True):
     """Every placement of `shape` inside the board: a list of cell-key
-    tuples (one per orientation x translation, deduplicated)."""
+    tuples (one per orientation x translation, deduplicated).  `flip`:
+    True turns pieces over as well as rotating them, False only rotates,
+    'NONE' only translates (fixed pieces)."""
     host = HOSTS[host_key]
-    group = host.group if flip else host.rotations
+    if flip == 'NONE':
+        group = [g for g in host.group
+                 if np.array_equal(g, np.eye(len(g), dtype=g.dtype))]
+    else:
+        group = host.group if flip else host.rotations
     out = set()
     targets = list(board_cells.values())
     for _k, img in host.images(shape, group):
