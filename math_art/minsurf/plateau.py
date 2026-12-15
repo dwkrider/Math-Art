@@ -2780,13 +2780,17 @@ _FE_PATCH_CACHE = {}
 _FE_PATCH_CACHE_MAX = 8
 
 
-# Cells whose restored loop is also re-solved with sliding mirror arcs.
-# Measured per cell at m = 48, the cell assembled from the restored loop
-# against the same with sliding: Schoen's batwing needs it (pinned, its
-# centre is a 454-degree cone; slid, 360, and the translation gap falls
-# from 0.069 to Brakke's ~0.02); batwing 57 is unchanged by it; the
-# genus-19 and genus-51 mantas come out worse (more open edges, and 48
-# non-manifold ones), so they keep the pinned restored loop.
+# Cells whose recorded loop is repaired before spanning: the skipped
+# symmetry corners restored (insert_symmetry_corners), then the mirror
+# arcs re-solved sliding in their planes, as the datafile evolves them.
+# Only where that is measured to help.  Schoen's batwing: pinned, its
+# restored centre is a 454-degree cone; slid, 360, no cone anywhere in
+# the cell, and the translation gap falls from 0.069 to Brakke's ~0.02.
+# Restoring corners WITHOUT the re-solve turns pinholes into cones -- a
+# sweep of all 73 cells found 23 made worse that way (pseudo-batwing,
+# mantas, triplanes, hexplanes) -- and the slide does not yet converge
+# where a corner must move along an axis (the pseudo-batwing's
+# three-fold corner), so the other cells keep their recorded loops.
 _SLIDE_REPAIRED = frozenset({'SCHOEN_BATWING'})
 
 
@@ -2809,6 +2813,8 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
     # insert_symmetry_corners): a skipped corner is a notch in every
     # copy, and the copies turn the notches into slits through the cell.
     try:
+        if key not in _SLIDE_REPAIRED:
+            raise KeyError(key)
         lets = {k: np.asarray(v, dtype=float)
                 for k, v in spec['letters'].items()}
         mats = eval_transform_expr(lets, spec['word'])
