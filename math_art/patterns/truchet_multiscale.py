@@ -2,8 +2,9 @@
 #
 # Christopher Carlson's construction (Bridges 2018).  A square tile of
 # side s carries eight connection points, at s/3 and 2s/3 along each
-# side, so that two half-size tiles can sit along any side of it and
-# their points still line up.  Rather than pair the points by bookkeeping
+# side.  When two half-size tiles sit along a side, only one point of
+# each meets a point of the big tile; the other is a loose end (at s/6
+# or 5s/6) that the wings below absorb.  Rather than pair the points by bookkeeping
 # across scales, each tile is a *winged* tile: its motif is drawn as
 #
 #   1. the background colour over the content square,

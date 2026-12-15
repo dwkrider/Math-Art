@@ -62,6 +62,133 @@ def resample_loop(pts, m):
     return out
 
 
+def group_fixed_sets(mats):
+    """The fixed sets of a symmetry group's elements: every mirror plane
+    and rotation axis, as (point, orthonormal direction rows).  Elements
+    with no fixed point (glides, screws) or a single one contribute
+    nothing."""
+    out, seen = [], set()
+    for M in mats:
+        M = np.asarray(M, dtype=float)
+        R, t = M[:3, :3], M[:3, 3]
+        A = R - np.eye(3)
+        if np.allclose(A, 0.0):
+            continue
+        p = np.linalg.lstsq(A, -t, rcond=None)[0]
+        if np.linalg.norm(A @ p + t) > 1e-7:
+            continue
+        _U, S, Vt = np.linalg.svd(A)
+        D = Vt[S < 1e-9]
+        if len(D) not in (1, 2):
+            continue
+        p = p - D.T @ (D @ p)                 # foot of the origin
+        normal = (np.cross(D[0], D[1]) if len(D) == 2 else D[0])
+        normal = normal / np.linalg.norm(normal)
+        if normal[np.argmax(np.abs(normal))] < 0:
+            normal = -normal
+        key = (len(D), tuple(np.round(p, 6)), tuple(np.round(normal, 6)))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((p, D))
+    return out
+
+
+def _on_fixed(x, fs, tol):
+    p, D = fs
+    r = (x - p) - D.T @ (D @ (x - p))
+    return float(np.linalg.norm(r)) < tol
+
+
+def _fixed_meet(f1, f2, near):
+    """The point of two fixed sets' intersection nearest `near`, or
+    None (alternating projections converge to it)."""
+    x = np.array(near, dtype=float)
+    for _ in range(400):
+        for p, D in (f1, f2):
+            x = p + D.T @ (D @ (x - p))
+    if _on_fixed(x, f1, 1e-7) and _on_fixed(x, f2, 1e-7):
+        return x
+    return None
+
+
+def mirror_slide_rows(V, fixed, mats, tol=1e-6):
+    """`minimize_area_sliding` entries freeing the boundary rows that lie
+    on exactly one mirror plane of the group (and on no rotation axis),
+    each to slide in its plane; corners and axis rows stay pinned.  This
+    is how Brakke's datafiles evolve these cells -- every mirror edge on
+    its constraint plane, only the straight axis edges fixed -- and it
+    lets an arc whose recorded samples are off (a cusp the snapshot did
+    not resolve) find its true shape and meet the corner at the angle
+    the symmetry requires."""
+    sets = group_fixed_sets(mats)
+    rows_by = {}
+    for r in np.flatnonzero(fixed):
+        on = [k for k, fs in enumerate(sets) if _on_fixed(V[r], fs, tol)]
+        if len(on) == 1 and len(sets[on[0]][1]) == 2:
+            rows_by.setdefault(on[0], []).append(int(r))
+    out = []
+    for k, rows in rows_by.items():
+        p, D = sets[k]
+        nrm = np.cross(D[0], D[1])
+        out.append((np.array(rows), nrm, float(nrm @ p)))
+    return out
+
+
+def insert_symmetry_corners(loop, mats, tol=1e-6, snap=0.02):
+    """Put back the corners a recorded boundary loop skips.
+
+    A fundamental patch's boundary runs along the group's mirror planes
+    and rotation axes, and turns from one to the next at the point where
+    the two meet.  Several baked loops jump straight across that point --
+    the last sample on the x = 0 plane of Schoen's batwing is
+    (0, 0.438, 0), the first on the next axis (0.036, 0.5, 0.036), and
+    the corner (0, 0.5, 0) between them is not recorded -- so the chord
+    between them lies on neither element, no copy of the patch shares
+    it, and every copy leaves a notch: the slits seen in the assembled
+    cell.  Wherever two consecutive samples lie on different elements
+    with no element in common, the meeting point nearest them is
+    inserted (or, when a sample is already within `snap` of it, that
+    sample is moved onto it).  Loops that never skip a corner come back
+    unchanged."""
+    L = np.array(loop, dtype=float)
+    sets = group_fixed_sets(mats)
+    if not sets or len(L) < 3:
+        return L
+    mem = [frozenset(i for i, fs in enumerate(sets) if _on_fixed(x, fs, tol))
+           for x in L]
+    n = len(L)
+    out = []
+    for i in range(n):
+        j = (i + 1) % n
+        out.append(L[i])
+        a, b = mem[i], mem[j]
+        if not a or not b or (a & b):
+            continue
+        mid = 0.5 * (L[i] + L[j])
+        best = None
+        for u in a:
+            for v in b:
+                c = _fixed_meet(sets[u], sets[v], mid)
+                if c is None:
+                    continue
+                d = float(np.linalg.norm(c - mid))
+                if best is None or d < best[0]:
+                    best = (d, c)
+        if best is None or best[0] > 2.0 * float(np.linalg.norm(L[j] - L[i])):
+            continue
+        c = best[1]
+        if np.linalg.norm(c - L[i]) < snap:
+            out[-1] = c
+        elif np.linalg.norm(c - L[j]) < snap:
+            L[j] = c
+            if j == 0:
+                out[0] = c
+        else:
+            out.append(c)
+    return np.array(out)
+
+
 def resample_loop_corners(pts, m, angle=25.0):
     """`resample_loop` that keeps the polyline's sharp vertices as samples.
 
@@ -2653,6 +2780,16 @@ _FE_PATCH_CACHE = {}
 _FE_PATCH_CACHE_MAX = 8
 
 
+# Cells whose restored loop is also re-solved with sliding mirror arcs.
+# Measured per cell at m = 48, the cell assembled from the restored loop
+# against the same with sliding: Schoen's batwing needs it (pinned, its
+# centre is a 454-degree cone; slid, 360, and the translation gap falls
+# from 0.069 to Brakke's ~0.02); batwing 57 is unchanged by it; the
+# genus-19 and genus-51 mantas come out worse (more open edges, and 48
+# non-manifold ones), so they keep the pinned restored loop.
+_SLIDE_REPAIRED = frozenset({'SCHOEN_BATWING'})
+
+
 def fe_cell_patch(key, m=96, rings=16, iters=300):
     """Relax the datafile's contour, as a disk or an annulus.
 
@@ -2668,6 +2805,19 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
         return hit[0].copy(), list(hit[1])
     spec = FE_CELLS[key]
     loops = [np.asarray(l, dtype=float) for l in spec['loops']]
+    # Corners the recorded loop skips are put back first (see
+    # insert_symmetry_corners): a skipped corner is a notch in every
+    # copy, and the copies turn the notches into slits through the cell.
+    try:
+        lets = {k: np.asarray(v, dtype=float)
+                for k, v in spec['letters'].items()}
+        mats = eval_transform_expr(lets, spec['word'])
+        fixed_up = [insert_symmetry_corners(l, mats) for l in loops]
+        repaired = any(len(a) != len(b) or not np.allclose(a, b)
+                       for a, b in zip(fixed_up, loops))
+        loops = fixed_up
+    except (KeyError, ValueError):
+        mats, repaired = None, False
     # Corner-preserving re-span: the recorded boundary's sharp vertices
     # sit exactly on the symmetry axes where the assembled copies meet,
     # and a plain uniform resample cuts every one of them, opening a
@@ -2692,6 +2842,18 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
     T = np.asarray(_quads_to_tris(quads))
     V = np.asarray(minimize_area(V.copy(), T, fixed, outer_iters=iters),
                    dtype=float)
+    # A loop that skipped corners was recorded wrong near them, not just
+    # coarsely: Brakke marks the batwing's (0, 1/2, 0) a cusp, and the
+    # snapshot's x = 0 arc closes on y = 0.44 instead of 1/2.  Pinned, the
+    # restored corner then sits at the wrong angle and the copies meet in
+    # a cone (454 degrees round the batwing's centre).  Let the mirror
+    # arcs slide, as the datafile does, and they settle at right angles.
+    if repaired and key in _SLIDE_REPAIRED:
+        slide = mirror_slide_rows(V, fixed, mats)
+        if slide:
+            V = np.asarray(minimize_area_sliding(V.copy(), T, fixed, slide,
+                                                 outer_iters=400),
+                           dtype=float)
     quads = [tuple(f) for f in quads]
     if len(_FE_PATCH_CACHE) >= _FE_PATCH_CACHE_MAX:
         _FE_PATCH_CACHE.pop(next(iter(_FE_PATCH_CACHE)))
@@ -4149,6 +4311,40 @@ def _selftest():
     ok &= good
     print(f"plateau: resample_loop n={len(r)} step spread={spread:.2e} "
           f"|r-1|={oncurve:.2e} {'OK' if good else 'FAIL'}")
+
+    # Skipped boundary corners are put back: Schoen's batwing loop jumps
+    # past (0, 0.5, 0) and (0.5, 0.5, 0.5), which left slits through the
+    # assembled cell; with the corners restored no edge inside the cell
+    # is free.
+    from .fecells import FE_CELLS
+    from collections import Counter
+    spec = FE_CELLS['SCHOEN_BATWING']
+    lets = {k: np.asarray(v, dtype=float) for k, v in spec['letters'].items()}
+    fixed_loop = insert_symmetry_corners(spec['loops'][0],
+                                         eval_transform_expr(lets,
+                                                             spec['word']))
+    has = [any(np.allclose(x, c, atol=1e-9) for x in fixed_loop)
+           for c in ((0, 0.5, 0), (0.5, 0.5, 0.5))]
+    Vb, Qb = fe_cell_patch('SCHOEN_BATWING', m=24, rings=4)
+    got = fe_cell_assemble('SCHOEN_BATWING', Vb, Qb)
+    free = -1
+    if got is not None:
+        Wb, Fb = np.asarray(got[0]), got[1]
+        cnt = Counter()
+        for f in Fb:
+            for i in range(len(f)):
+                a, b = f[i], f[(i + 1) % len(f)]
+                cnt[(min(a, b), max(a, b))] += 1
+        lo, hi = Wb.min(0), Wb.max(0)
+
+        def onbox(x):
+            return bool(np.any((np.abs(x - lo) < 1e-6) | (np.abs(x - hi) < 1e-6)))
+        free = sum(1 for (a, b), c in cnt.items()
+                   if c == 1 and not (onbox(Wb[a]) and onbox(Wb[b])))
+    good = all(has) and free == 0
+    ok &= good
+    print(f"plateau: batwing corners restored {has}, free edges inside "
+          f"the cell {free} {'OK' if good else 'FAIL'}")
 
     # mesh_area on a unit square split into two triangles is exactly 1.
     Vs = np.array([[0.0, 0, 0], [1.0, 0, 0], [1.0, 1.0, 0], [0.0, 1.0, 0]])

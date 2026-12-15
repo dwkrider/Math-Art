@@ -6,12 +6,13 @@
 # mirror join or a translation join, chosen per axis by a binary word;
 # each cube's orientation follows from the mirror planes crossed to reach
 # it.  All mirrors rebuilds Schoen's periodic surface exactly; translation
-# joins only nearly match (Brakke), and are snapped shut.  The mathematics
+# joins only nearly match (Brakke; all translations is close to his
+# "pseudobatwing"), and are snapped shut.  The mathematics
 # lives in patterns/truchet3d.py.
 #
 # References:
-# - Alan H. Schoen, "Infinite periodic minimal surfaces without
-#   self-intersections", NASA Technical Note TN D-5541 (1970).
+# - E. A. Lord and A. L. Mackay, "Periodic minimal surfaces of cubic
+#   symmetry", Current Science 85(3) (2003), 346-362.
 # - E. A. Lord and S. Ranganathan, "Truchet Tilings and their
 #   Generalisations", Resonance 11(6) (2006), 42-50.
 # - Kenneth A. Brakke, "Triply Periodic Minimal Surfaces - Batwing
@@ -67,12 +68,7 @@ def batwing_mesh(n, words, res, snap):
     cube."""
     B = block(n, words, res, snap)
     V, F = B['V'], B['faces']
-    orient = list(B['orient'])
-    if not snap or not B['seams']:
-        V, F2 = weld(V, F)
-        if len(F2) != len(F):
-            orient = orient[:len(F2)]
-        F = F2
+    V, F, orient = weld(V, F, keep=B['orient'])
     s = 2.0 / max(n)
     V = (V - 0.5 * np.array(n, float)) * s
     return V, F, orient, B
@@ -141,7 +137,7 @@ if _IN_BLENDER:
             name="Word Z", default="1",
             description="Words: joins between the cubes along Z")
         resolution: IntProperty(
-            name="Resolution", default=14, min=8, max=32,
+            name="Resolution", default=20, min=8, max=32,
             description="Mesh detail of each cube")
         snap: BoolProperty(
             name="Close Translation Seams", default=True,

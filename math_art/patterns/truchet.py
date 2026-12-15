@@ -38,9 +38,15 @@
 #
 # On a sphere the edges are great-circle arcs, and the curve is the small
 # circle about the point where the two edges' great circles meet (Matt
-# Zucker's construction): every great circle through that pole crosses
-# the small circle square, so the right angles are exact on the sphere
-# itself, not just in the flat parameter square.
+# Zucker's construction), or about the edge midpoint when both points
+# lie on one edge: every great circle through that pole crosses the
+# small circle square, so the right angles are exact on the sphere
+# itself, not just in the flat parameter square.  Zucker works on
+# uniform polyhedra, where the two points are always equidistant from
+# the pole.  The cube-sphere grid used here has unequal edges once it
+# is subdivided, so there the radius is blended between the two ends
+# (zero slope at both, so still square to the edges) and the arc is a
+# small circle only on the plain cube.
 #
 # An open patch can be closed: pair the boundary points round each
 # boundary component with arcs just outside the patch (close_border), and
@@ -590,7 +596,24 @@ class Truchet:
         c = np.cross(g1, g2)
         L = np.linalg.norm(c)
         if L < 1e-6:
-            return None               # same great circle
+            # Both points on one great circle (two points of the same
+            # edge): Zucker takes the pole at the edge midpoint, so the
+            # arc is the small semicircle about it, turned into the face.
+            c = X1 + X2
+            if np.linalg.norm(c) < 1e-9:
+                return None
+            c /= np.linalg.norm(c)
+            e1 = X1 - (X1 @ c) * c
+            e1 /= np.linalg.norm(e1)
+            e2 = np.cross(c, e1)
+            ctr = self.cx.V[list(self.cx.faces[fi])].mean(axis=0)
+            if (ctr - (ctr @ c) * c) @ e2 < 0:
+                e2 = -e2
+            rho = np.arccos(np.clip(X1 @ c, -1, 1))
+            th = np.linspace(0.0, np.pi, samples)
+            return (np.cos(rho) * c[None, :]
+                    + np.sin(rho) * (np.cos(th)[:, None] * e1
+                                     + np.sin(th)[:, None] * e2))
         c /= L
         if c @ (X1 + X2) < 0:
             c = -c
@@ -1254,17 +1277,25 @@ _FONT = {
 
 
 def glyph_pixels(text):
-    """Pixels (a, b) of a line of text in the 5 x 7 font, b up; letters
-    advance 6 columns.  Unknown characters draw as blanks."""
+    """Pixels (a, b) of text in the 5 x 7 font, b up; letters advance 6
+    columns.  '|' starts a new line, 9 rows down, and each line is
+    centred on the longest (Reimann sets "Bridges" over "2009").  Every
+    pixel sits on the even lattice, so his parity condition on letter,
+    word and baseline spacing holds for any spacing.  Unknown characters
+    draw as blanks."""
+    lines = text.upper().split('|')
+    width = max(len(ln) for ln in lines)
     S = set()
-    for n, ch in enumerate(text.upper()):
-        g = _FONT.get(ch)
-        if g is None:
-            continue
-        for r in range(7):
-            for c in range(5):
-                if g[r][c] == '#':
-                    S.add((n * 6 + c, 6 - r))
+    for row, ln in enumerate(lines):
+        shift = 3 * (width - len(ln))
+        for n, ch in enumerate(ln):
+            g = _FONT.get(ch)
+            if g is None:
+                continue
+            for r in range(7):
+                for c in range(5):
+                    if g[r][c] == '#':
+                        S.add((shift + n * 6 + c, 6 - r - 9 * row))
     return S
 
 
@@ -1839,17 +1870,24 @@ def _selftest():
     if not 0.085 < d < 0.115:
         raise AssertionError(f"loop density {d:.4f}, expected ~0.098")
     # Zucker: on the sphere the arcs cross the great-circle edges square
+    # -- k = 1 corners, and k = 2 with every tile, whose same-edge pairs
+    # take Zucker's edge-midpoint pole
+    worst = 0.0
+    for k, tiles in ((1, 'CORNERS'), (2, 'ALL')):
+        T = Truchet(cube_sphere(5), k, tiles)
+        T.randomize(3)
+        for fi, mt in enumerate(T.tiles):
+            for pr in mt:
+                if T._sphere_arc(fi, pr, 3) is None:
+                    raise AssertionError("sphere arc fell back to flat")
+                X = T.frames[fi].to3d(T.curve(fi, pr, 2001))
+                for end, nb, lo in ((0, 1, pr[0]), (-1, -2, pr[1])):
+                    tan = X[nb] - X[end]
+                    tan /= np.linalg.norm(tan)
+                    edge = np.cross(T._edge_pole(fi, lo), X[end])
+                    worst = max(worst, abs(tan @ edge))
     T = Truchet(cube_sphere(5), 1, 'CORNERS')
     T.randomize(3)
-    worst = 0.0
-    for fi, mt in enumerate(T.tiles):
-        for pr in mt:
-            X = T.frames[fi].to3d(T.curve(fi, pr, 801))
-            for end, nb, lo in ((0, 1, pr[0]), (-1, -2, pr[1])):
-                tan = X[nb] - X[end]
-                tan /= np.linalg.norm(tan)
-                edge = np.cross(T._edge_pole(fi, lo), X[end])
-                worst = max(worst, abs(tan @ edge))
     if worst > 2e-3:
         raise AssertionError(f"sphere arcs meet edges at cos {worst:.4f}")
     T.regions(8)
@@ -1888,6 +1926,9 @@ def _selftest():
         raise AssertionError("flexed brightness misses its target")
     # text: every letter pixel lies in a region of the raised colour, and
     # two pixels share a region iff they are joined within the letter
+    rows = {b // 9 for _a, b in glyph_pixels("HI|THERE")}
+    if len(rows) != 2:
+        raise AssertionError("'|' must start a second line")
     cx = text_complex("A")
     T = Truchet(cx, 1, 'CORNERS')
     T.assemble('TEXT')

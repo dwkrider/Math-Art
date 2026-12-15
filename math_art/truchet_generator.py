@@ -476,8 +476,8 @@ if _IN_BLENDER:
             description="Picture: swap light and dark")
         text: StringProperty(
             name="Text", default="TRUCHET",
-            description="Text: the line to write (letters, digits and "
-                        ". , ! ? - + = ' &)")
+            description="Text: what to write (letters, digits and "
+                        ". , ! ? - + = ' &); | starts a new line")
         text_background: EnumProperty(
             name="Background",
             items=[('QUIET', "Dots",

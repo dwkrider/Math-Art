@@ -16,9 +16,13 @@
 # plane -- mirror or translation -- and every cell's orientation follows
 # from the parity of mirror planes crossed to reach it along each axis.
 # The choices along each axis form a binary word, as in hitomezashi
-# stitching: all mirrors is Schoen's batwing itself, all translations a
-# stack of identical cubes, and anything between a new periodic or
-# aperiodic arrangement.  (Requiring every face to match forces this form:
+# stitching: all mirrors is Schoen's batwing itself; all translations a
+# stack of identical cubes, which is near Brakke's "pseudobatwing" (a
+# different minimal surface whose whole cell is a module of almost the
+# same shape -- Lord and Ranganathan call the difference imperceptible --
+# but not equal to it, hence the snapped seams); and anything between a
+# new periodic or aperiodic arrangement, Mackay's observation that the
+# module generates infinitely many surfaces.  (Requiring every face to match forces this form:
 # a reflection that changes along a face would put a mirrored trace
 # against an unmirrored one.)
 #
@@ -28,13 +32,18 @@
 # sampling and the surface stays smooth.  The gap before and after is
 # reported.
 #
-# Pure Python + NumPy; the tile comes from the batwing cell in
+# Pure Python + NumPy; the tile is the batwing cell built by
+# minsurf/plateau.py from the fundamental patch recorded in
 # minsurf/fecells.py (Brakke's Surface Evolver data, batwingadj.fe).
+# That patch is a quadrilateral -- arcs on the mirrors x = 0, y = x and
+# y + z = 1 and a straight edge on the half-turn axis x = z, y = 1/2 --
+# and, as in Brakke's datafile, its mirror arcs are left free to slide in
+# their planes while the area is minimised.
 #
 # References:
-# - Alan H. Schoen, "Infinite periodic minimal surfaces without
-#   self-intersections", NASA Technical Note TN D-5541 (1970) -- the
-#   batwing surface.
+# - E. A. Lord and A. L. Mackay, "Periodic minimal surfaces of cubic
+#   symmetry", Current Science 85(3) (2003), 346-362 -- Schoen's batwing
+#   as the surface Pa, (Im3m) efI, genus 25 per cubic cell.
 # - E. A. Lord and S. Ranganathan, "Truchet Tilings and their
 #   Generalisations", Resonance 11(6) (2006), 42-50 -- the batwing cube
 #   as a three-dimensional Truchet tile.
@@ -52,15 +61,26 @@ _TILES = {}
 
 def octant_tile(res=16):
     """(V, faces) of the batwing surface inside the small cube [0, 1]^3:
-    one eighth of Schoen's cubic cell [-1, 1]^3."""
+    one eighth of Schoen's cubic cell.  `res` sets
+    the fundamental patch's boundary samples (3 res of them); the patch
+    is laid down 96 times, so the cell is built here rather than through
+    fe_cell_build, which coarsens 96-copy cells to keep the whole-cell
+    triangle count down."""
     if res in _TILES:
         return _TILES[res]
     try:
-        from ..minsurf.plateau import fe_cell_build
+        from ..minsurf.plateau import fe_cell_patch, fe_cell_assemble
     except ImportError:                       # flat import outside the package
-        from minsurf.plateau import fe_cell_build
-    V, Q = fe_cell_build('SCHOEN_BATWING', 1, res, 1.0, 0.0)
-    V = np.asarray(V, float)
+        from minsurf.plateau import fe_cell_patch, fe_cell_assemble
+    m = 3 * int(res)
+    P, Q = fe_cell_patch('SCHOEN_BATWING', m=m, rings=max(4, m // 6))
+    got = fe_cell_assemble('SCHOEN_BATWING', np.asarray(P, float), Q)
+    if got is None:
+        raise ValueError("the batwing cell did not assemble")
+    V, Q = np.asarray(got[0], float), got[1]
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    V = (V - 0.5 * (lo + hi)) * (2.0 / float(np.max(hi - lo)))
+    V[np.abs(V) < 1e-9] = 0.0
     keep = [list(q) for q in Q if np.all(V[list(q)].mean(axis=0) > 0)]
     used = sorted({i for q in keep for i in q})
     remap = {old: new for new, old in enumerate(used)}
@@ -193,9 +213,30 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
                                                V[iR], _local(eR, iR)))
         if not snap:
             continue
+        # ends of the trace on a cube edge: one side can run a short way
+        # along the edge where the other just touches it, so halving the
+        # distance never closes them.  Both sides' points on each edge
+        # line collapse to one common point instead (welded later).
+        edge_target = {}
+        for idx in (iL, iR):
+            P = V[idx]
+            on = np.abs(P - np.round(P)) < 1e-7
+            on[:, a] = False
+            for r in np.nonzero(on.any(axis=1))[0]:
+                axes = tuple(int(x) for x in np.nonzero(on[r])[0])
+                line = (axes, tuple(np.round(P[r, list(axes)], 6)))
+                edge_target.setdefault(line, []).append(P[r])
         for idx, oe in ((iL, eR), (iR, eL)):
-            Pn = _nearest_on_segments(V[idx], V[oe[:, 0]], V[oe[:, 1]])
-            d = 0.5 * (Pn - V[idx])
+            P = V[idx]
+            Pn = _nearest_on_segments(P, V[oe[:, 0]], V[oe[:, 1]])
+            d = 0.5 * (Pn - P)
+            on = np.abs(P - np.round(P)) < 1e-7
+            on[:, a] = False
+            for r in np.nonzero(on.any(axis=1))[0]:
+                axes = tuple(int(x) for x in np.nonzero(on[r])[0])
+                line = (axes, tuple(np.round(P[r, list(axes)], 6)))
+                pts = edge_target[line]
+                d[r] = np.mean(pts, axis=0) - P[r]
             d[:, a] = 0.0
             moves.append((a, idx, d))
     if snap and moves:
@@ -215,12 +256,28 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
         on_face = np.abs(V0 - np.round(V0)) < 1e-7
         disp[on_face] = 0.0
         # ... except along the seam's own plane, where the seam moves them
+        seam_d = {}
         for a, idx, d in moves:
             for b in range(3):
                 if b != a:
                     stay = on_face[idx, b]
                     d[stay, b] = 0.0
-            disp[idx] = d
+            for i, dv in zip(idx, d):
+                seam_d.setdefault(int(i), []).append(dv)
+        # every copy of a point (cells meeting across mirror seams share
+        # it) moves together, so mirror seams stay exact
+        groups = {}
+        for i in seam_d:
+            groups.setdefault(tuple(np.round(V0[i], 6)), []).append(i)
+        key = np.round(V0, 6)
+        index = {}
+        for i, k in enumerate(map(tuple, key)):
+            if k in groups:
+                index.setdefault(k, []).append(i)
+        for k, members in groups.items():
+            dv = np.mean([v for i in members for v in seam_d[i]], axis=0)
+            for i in index[k]:
+                disp[i] = dv
         V = V0 + disp
     gap_after = 0.0
     for a, lo, hi in seams:
@@ -243,8 +300,10 @@ def _local(E, idx):
     return np.array([[pos[a], pos[b]] for a, b in E], int).reshape(-1, 2)
 
 
-def weld(V, faces, decimals=6):
-    """Merge coincident vertices (the mirror seams)."""
+def weld(V, faces, decimals=6, keep=None):
+    """Merge coincident vertices (mirror seams, and the collapsed ends of
+    translation seams); faces that collapse are dropped.  With `keep`, a
+    per-face list, returns (V, faces, keep) filtered alike."""
     key = np.round(V, decimals)
     index = {}
     remap = np.empty(len(V), int)
@@ -254,12 +313,16 @@ def weld(V, faces, decimals=6):
             index[k] = len(out)
             out.append(V[i])
         remap[i] = index[k]
-    F = []
-    for f in faces:
+    F, K = [], []
+    for n, f in enumerate(faces):
         g = [int(remap[i]) for i in f]
         g = [v for j, v in enumerate(g) if v != g[j - 1]]
         if len(g) >= 3:
             F.append(g)
+            if keep is not None:
+                K.append(keep[n])
+    if keep is not None:
+        return np.array(out), F, K
     return np.array(out), F
 
 
@@ -289,9 +352,38 @@ def _selftest():
     d = np.sqrt(((inv[:, None, :] - TV[None]) ** 2).sum(axis=2)).min(axis=1)
     if d.max() > 1e-9:
         raise AssertionError(f"tile not centrally symmetric ({d.max():.2e})")
+    # the centre is a smooth point of the surface: the twelve patch
+    # corners meeting there close up to 360 degrees.  A cone (454 when the
+    # recorded arcs were pinned) shows as a pinch in every opening.
+    c = int(np.argmin(np.linalg.norm(TV - 0.5, axis=1)))
+    if np.linalg.norm(TV[c] - 0.5) > 1e-9:
+        raise AssertionError("the tile misses its centre")
+    turn = 0.0
+    for f in TF:
+        for k in range(1, len(f) - 1):
+            t = (f[0], f[k], f[k + 1])
+            if c in t:
+                i = t.index(c)
+                a = TV[t[(i + 1) % 3]] - TV[c]
+                b = TV[t[(i + 2) % 3]] - TV[c]
+                turn += np.degrees(np.arccos(np.clip(
+                    a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1, 1)))
+    if abs(turn - 360.0) > 8.0:
+        raise AssertionError(f"cone at the tile centre ({turn:.1f} deg)")
     TB = face_boundary(TV, TF)
     if any(len(e) == 0 for e in TB.values()):
         raise AssertionError("a cube face carries no trace")
+    # watertight inside: every free edge lies on a face of the cube
+    count = {}
+    for f in TF:
+        for i in range(len(f)):
+            e = (min(f[i], f[(i + 1) % len(f)]), max(f[i], f[(i + 1) % len(f)]))
+            count[e] = count.get(e, 0) + 1
+    free = {e for e, c in count.items() if c == 1}
+    on_faces = {tuple(e) for E in TB.values() for e in E.tolist()}
+    if free - on_faces:
+        raise AssertionError(f"{len(free - on_faces)} free edges inside "
+                             f"the tile")
     # Schoen's cell: all mirror joins -- seams coincide exactly
     B = block((2, 2, 2), None, 12)
     if B['seams'] or B['gap_after'] > 0:
@@ -299,9 +391,11 @@ def _selftest():
     W, F = weld(B['V'], B['faces'])
     if len(W) >= len(B['V']):
         raise AssertionError("mirror seams did not weld")
-    # translation joins nearly match (Brakke), and snapping closes them
+    # translation joins nearly match -- Brakke measures gaps "of about
+    # .02" -- and snapping closes them.  A gap several times that means
+    # the patch is wrong (a pinned, mis-recorded arc gave 0.07).
     B = block((3, 1, 1), [[0, 0], [], []], 12, snap=False)
-    if not 0.005 < B['gap_before'] < 0.2:
+    if not 0.005 < B['gap_before'] < 0.03:
         raise AssertionError(f"translation gap {B['gap_before']:.4f}")
     S = block((3, 1, 1), [[0, 0], [], []], 12, snap=True)
     if S['gap_after'] > 0.25 * S['gap_before']:
@@ -314,6 +408,7 @@ def _selftest():
     if orientations([[1, 0, 1]])[0] != [1, -1, -1, 1]:
         raise AssertionError("orientation parity")
     print(f"truchet3d: batwing tile ({len(TF)} faces) centrally symmetric, "
+          f"smooth centre ({turn:.1f} deg), "
           f"mirror seams exact, translation gap {B['gap_before']:.4f} -> "
           f"{S['gap_after']:.4f} after snapping, 4 orientations "
           f"({time.time() - t0:.1f} s)")
