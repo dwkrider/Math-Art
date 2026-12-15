@@ -148,7 +148,8 @@ def strand_polylines(tr, samples, style, curvature, lift, bridge):
     return out
 
 
-def region_mesh(tr, samples, style, curvature, relief, base, flat):
+def region_mesh(tr, samples, style, curvature, relief, base, flat,
+                subdivide=2):
     """(verts, faces, mats) of the two-colour regions.  Flat surfaces get
     one prism per region, colour 1 raised by `relief` above a `base`
     slab; curved ones are a single coloured skin, each region
@@ -171,13 +172,37 @@ def region_mesh(tr, samples, style, curvature, relief, base, flat):
                 faces.append((b0 + i, b0 + n + i, b0 + n + j, b0 + j))
             mats.extend([c] * (n + 2))
         else:
-            tris = _triangulate(poly)
-            P = tr.frames[fi].to3d(poly)
+            # triangulate in the face's parameters, refine so the skin
+            # follows the curved surface, then map to 3-D
+            L, T = _refine(np.asarray(poly, float)[:, :2],
+                           _triangulate(poly), subdivide)
+            P = tr.frames[fi].to3d(L)
             b0 = len(verts)
             verts.extend(map(tuple, P))
-            faces.extend(tuple(b0 + i for i in t) for t in tris)
-            mats.extend([c] * len(tris))
+            faces.extend(tuple(b0 + i for i in t) for t in T)
+            mats.extend([c] * len(T))
     return np.array(verts, float), faces, mats, ok
+
+
+def _refine(L, tris, levels):
+    """Midpoint-subdivide triangles `levels` times: (points, triangles)."""
+    pts = [tuple(p) for p in L]
+    index = {}
+
+    def mid(a, b):
+        k = (min(a, b), max(a, b))
+        if k not in index:
+            index[k] = len(pts)
+            pa, pb = pts[a], pts[b]
+            pts.append(((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2))
+        return index[k]
+    for _ in range(levels):
+        nxt = []
+        for a, b, c in tris:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            nxt += [(a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca)]
+        tris = nxt
+    return np.array(pts), tris
 
 
 def _triangulate(poly):
@@ -489,6 +514,10 @@ if _IN_BLENDER:
             loops = sum(1 for c, _ in strands if c)
             msg = (f"{len(cx.faces)} tiles, {k} point(s) per edge: "
                    f"{loops} loops, {len(strands) - loops} open paths")
+            if self.assembly == 'ONE_LOOP' and len(strands) > loops:
+                notes.append("strands that reach the edge of the patch "
+                             "stay open; on a torus or sphere the field "
+                             "closes into one loop")
             if notes:
                 msg += "; " + "; ".join(notes)
             self.report({'INFO'}, msg)

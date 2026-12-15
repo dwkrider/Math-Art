@@ -18,7 +18,7 @@
 # first, backtracking into the previous ring's other solutions.
 #
 # The search is exact but bounded (`node_limit` per ring, `ring_limit`
-# solutions tried per level), so a result of k is a proven lower bound:
+# random restarts per level), so a result of k is a proven lower bound:
 # the shape has Heesch number at least k (or tiles), and the limits
 # decide how hard the search tried to go further.
 #
@@ -33,6 +33,8 @@
 # - Craig S. Kaplan, "Heesch numbers of unmarked polyforms",
 #   Contributions to Discrete Mathematics 17(2) (2022), 150-171 --
 #   coronas as a satisfiability problem over a halo of cells.
+
+import time
 
 import numpy as np
 
@@ -109,10 +111,12 @@ def _grow(host_key, patch, sol, where, region):
 
 
 def coronas(host_key, shape, max_level=2, node_limit=200000,
-            ring_limit=40, seed=None):
+            ring_limit=40, seed=None, time_limit=None):
     """Surround `shape` by as many coronas as can be found, up to
     `max_level`.  Returns (level reached, [ring pieces for each level]),
-    each ring a list of pieces (lists of cells)."""
+    each ring a list of pieces (lists of cells).  `time_limit` (seconds)
+    bounds the whole search; the best result so far is returned."""
+    deadline = None if time_limit is None else         time.monotonic() + time_limit
     if HOSTS[host_key].dim != 2:
         raise ValueError("coronas are implemented for planar hosts")
     patch0 = {cell_key(c): c for c in shape}
@@ -124,19 +128,31 @@ def coronas(host_key, shape, max_level=2, node_limit=200000,
             best = (level, list(rings))
         if level >= max_level:
             return True
+        if deadline is not None and time.monotonic() > deadline:
+            return False
         cover, where, region = corona_problem(host_key, shape, patch)
         if cover is None:
             return False
-        tried = 0
-        for sol in cover.solutions(shuffle_seed=seed,
-                                   node_limit=node_limit):
-            grown, pieces = _grow(host_key, patch, sol, where, region)
-            if holes(list(grown.values())):
-                continue
-            tried += 1
-            if search(grown, level + 1, rings + [pieces]):
-                return True
-            if tried >= ring_limit:
+        # random restarts: consecutive solutions of one search differ
+        # only in their last few pieces, so to try genuinely different
+        # rings each attempt reshuffles the option order
+        seen = set()
+        for attempt in range(ring_limit):
+            if deadline is not None and time.monotonic() > deadline:
+                return False
+            sseed = (0 if seed is None else seed) * 7919 + attempt * 104729                 + level
+            for sol in cover.solutions(limit=8, shuffle_seed=sseed,
+                                       node_limit=node_limit,
+                                       deadline=deadline):
+                key = frozenset(sol)
+                if key in seen:
+                    continue
+                seen.add(key)
+                grown, pieces = _grow(host_key, patch, sol, where, region)
+                if holes(list(grown.values())):
+                    continue
+                if search(grown, level + 1, rings + [pieces]):
+                    return True
                 break
         return False
 

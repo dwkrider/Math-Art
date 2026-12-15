@@ -27,6 +27,7 @@
 #   sets implementation followed here.
 
 import random
+import time
 
 
 class ExactCover:
@@ -54,10 +55,12 @@ class ExactCover:
                 X[j].add(name)
         return X
 
-    def solutions(self, limit=None, shuffle_seed=None, node_limit=None):
+    def solutions(self, limit=None, shuffle_seed=None, node_limit=None,
+                  deadline=None):
         """Yield solutions (lists of option names).  `shuffle_seed`
         randomises the order options are tried in, so the first solution
-        differs from seed to seed; `node_limit` caps the search size."""
+        differs from seed to seed; `node_limit` caps the search size and
+        `deadline` (a time.monotonic() value) its running time."""
         if self.uncoverable:
             return
         X = self._columns()
@@ -91,6 +94,8 @@ class ExactCover:
             nodes[0] += 1
             if node_limit is not None and nodes[0] > node_limit:
                 raise _Stop
+            if deadline is not None and not nodes[0] & 1023 and                     time.monotonic() > deadline:
+                raise _Stop
             best, size = None, None
             for j in primary:
                 if j in X:
@@ -123,9 +128,9 @@ class ExactCover:
         except _Stop:
             return
 
-    def first(self, shuffle_seed=None, node_limit=None):
+    def first(self, shuffle_seed=None, node_limit=None, deadline=None):
         for sol in self.solutions(limit=1, shuffle_seed=shuffle_seed,
-                                  node_limit=node_limit):
+                                  node_limit=node_limit, deadline=deadline):
             return sol
         return None
 

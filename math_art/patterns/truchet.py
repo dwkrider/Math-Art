@@ -89,9 +89,13 @@ class Complex:
     forward) pairs, forward meaning the face runs along the edge in the
     edge's own direction; needed when two edges join the same pair of
     vertices (a torus only one or two cells wide).  By default an edge is
-    named by its vertex pair, forward from the lower index."""
+    named by its vertex pair, forward from the lower index.  `project`,
+    optional, maps (N, 3) points to (nearest points, unit normals) on
+    the true surface the faces approximate (a sphere, a torus), so
+    curves and regions lie on it rather than on the flat facets."""
 
-    def __init__(self, verts, faces, kind='PLANE', addr=None, edges=None):
+    def __init__(self, verts, faces, kind='PLANE', addr=None, edges=None,
+                 project=None):
         V = np.asarray(verts, float)
         if V.shape[1] == 2:
             V = np.column_stack([V, np.zeros(len(V))])
@@ -99,6 +103,7 @@ class Complex:
         self.faces = [list(f) for f in faces]
         self.kind = [kind] * len(faces) if isinstance(kind, str) else             list(kind)
         self.addr = addr
+        self.project = project
         if edges is None:
             edges = []
             for f in self.faces:
@@ -271,8 +276,9 @@ class _FaceFrame:
     coordinates are the unit square, corners (0,0), (1,0), (1,1), (0,1)
     in face order."""
 
-    def __init__(self, P, kind):
+    def __init__(self, P, kind, project=None):
         self.P = P
+        self.project = project
         n = len(P)
         if kind == 'BILINEAR' and n == 4:
             self.kind = 'BILINEAR'
@@ -294,6 +300,10 @@ class _FaceFrame:
         self.local = np.column_stack([(P - c) @ ax, (P - c) @ ay])
 
     def to3d(self, q):
+        X = self._to3d(q)
+        return X if self.project is None else self.project(X)[0]
+
+    def _to3d(self, q):
         q = np.atleast_2d(q)
         if self.kind == 'BILINEAR':
             s, t = q[:, 0:1], q[:, 1:2]
@@ -305,6 +315,8 @@ class _FaceFrame:
     def normal(self, q):
         """Unit surface normal at local points q."""
         q = np.atleast_2d(q)
+        if self.project is not None:
+            return self.project(self._to3d(q))[1]
         if self.kind == 'BILINEAR':
             s, t = q[:, 0:1], q[:, 1:2]
             P = self.P
@@ -396,7 +408,7 @@ class Truchet:
                     self.choices[n] = face_tiles(n, k, 'ALL')
                     self.fallback.append(n)
         self.tiles = [self.choices[len(f)][0] for f in cx.faces]
-        self.frames = [_FaceFrame(cx.V[f], cx.kind[fi])
+        self.frames = [_FaceFrame(cx.V[f], cx.kind[fi], cx.project)
                        for fi, f in enumerate(cx.faces)]
 
     # -- connection points -------------------------------------------
@@ -863,7 +875,8 @@ def torus_complex(R, r, m, n, conformal=True):
                           vid(i + 1, j)])
             addr.append((i, j))
             edges.append(_grid_edges(i, j, m, n, 'ji'))
-    return Complex(verts, faces, 'BILINEAR', addr, edges)
+    return Complex(verts, faces, 'BILINEAR', addr, edges,
+                   project=torus_projection(R, r))
 
 
 def cube_complex():
@@ -926,7 +939,26 @@ def cube_sphere(g, radius=1.0, spherify=True):
     V = np.array(verts)
     if spherify:
         V = V / np.linalg.norm(V, axis=1, keepdims=True)
-    return Complex(V * radius, faces, 'BILINEAR')
+    return Complex(V * radius, faces, 'BILINEAR',
+                   project=sphere_projection(radius) if spherify else None)
+
+
+def sphere_projection(radius):
+    def project(X):
+        N = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
+        return radius * N, N
+    return project
+
+
+def torus_projection(R, r):
+    def project(X):
+        rho = np.maximum(np.hypot(X[:, 0], X[:, 1]), 1e-12)
+        C = np.column_stack([R * X[:, 0] / rho, R * X[:, 1] / rho,
+                             np.zeros(len(X))])
+        D = X - C
+        N = D / np.maximum(np.linalg.norm(D, axis=1, keepdims=True), 1e-12)
+        return C + r * N, N
+    return project
 
 
 def plane_complex(polys, span=2.0):
@@ -1125,6 +1157,20 @@ def _selftest():
                 raise AssertionError(f"sphere g={g} failed to 2-colour")
             if any(not c for c, _ in T.strands()):
                 raise AssertionError("open strand on the sphere")
+    # projected surfaces: curves lie on the sphere and the torus
+    T = Truchet(cube_sphere(3), 1, 'CORNERS')
+    T.assemble('RANDOM', seed=1)
+    for _c, steps in T.strands():
+        P = T.polyline(steps, samples=7)
+        if np.abs(np.linalg.norm(P, axis=1) - 1.0).max() > 1e-9:
+            raise AssertionError("sphere strands leave the sphere")
+    T = Truchet(torus_complex(1.0, 0.4, 6, 14), 1, 'CORNERS')
+    T.assemble('RANDOM', seed=1)
+    for _c, steps in T.strands():
+        P = T.polyline(steps, samples=7)
+        d = np.hypot(np.hypot(P[:, 0], P[:, 1]) - 1.0, P[:, 2])
+        if np.abs(d - 0.4).max() > 1e-9:
+            raise AssertionError("torus strands leave the torus")
     # mixed tilings: corner arcs fall back to all tiles on odd faces
     tri2 = Truchet(Complex([(0, 0), (1, 0), (0.5, 0.8), (1.5, 0.8)],
                            [[0, 1, 2], [1, 3, 2]]), 2, 'CORNERS')

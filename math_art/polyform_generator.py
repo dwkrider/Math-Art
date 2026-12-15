@@ -377,9 +377,11 @@ def _cellkey(host, c):
     return CubicHost.cell_key_of(c) if host.dim == 3 else cell_key(c)
 
 
-def layout_corona(host_key, shape, levels, seed, node_limit):
+def layout_corona(host_key, shape, levels, seed, node_limit,
+                  time_limit=None):
     lvl, rings = coronas(host_key, shape, max_level=levels,
-                         node_limit=node_limit, seed=seed)
+                         node_limit=node_limit, seed=seed,
+                         time_limit=time_limit)
     pieces = [(shape, 0)]
     for r, ring in enumerate(rings):
         pieces += [(cells, r + 1) for cells in ring]
@@ -512,6 +514,11 @@ if _IN_BLENDER:
             max=200000000,
             description="Packing and coronas: the most search steps "
                         "before giving up")
+        time_limit: FloatProperty(
+            name="Time Limit", default=10.0, min=0.5, max=600.0,
+            subtype='TIME_ABSOLUTE', unit='TIME_ABSOLUTE',
+            description="Coronas: give up after this many seconds and "
+                        "show the deepest rings found")
         levels: IntProperty(
             name="Rings", default=2, min=1, max=4,
             description="Coronas: how many rings to look for")
@@ -568,7 +575,8 @@ if _IN_BLENDER:
             if HOSTS[host].dim == 3:
                 raise ValueError("coronas are for planar pieces")
             pieces, lvl = layout_corona(host, shape, self.levels,
-                                        self.seed, self.node_limit)
+                                        self.seed, self.node_limit,
+                                        self.time_limit)
             more = "" if lvl < self.levels else " or more"
             return pieces, names, (f"{family_name(host, n)} {names[idx]}: "
                                    f"{lvl} corona(s) found -- Heesch "
@@ -681,7 +689,9 @@ if _IN_BLENDER:
                     if self.host == 'CUBE':
                         col.prop(self, 'depth')
             if m == 'CORONA':
-                lay.prop(self, 'levels')
+                col = lay.column(align=True)
+                col.prop(self, 'levels')
+                col.prop(self, 'time_limit')
             if m in ('PACK', 'CORONA'):
                 col = lay.column(align=True)
                 col.prop(self, 'seed')
