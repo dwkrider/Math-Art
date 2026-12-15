@@ -6,7 +6,9 @@
 # family of the aperiodic "hat"), or cubes (polycubes).  This operator
 # lays out every polyform of a size in a tray, packs a set of them into
 # a board by exact cover, shows a single piece, or surrounds a piece by
-# Heesch coronas.  Pieces can carry a Truchet decoration on one or both
+# Heesch coronas, or decides whether one piece tiles the plane (a
+# periodic tiling found by exact cover on tori, polyform/tiling.py).
+# Pieces can carry a Truchet decoration on one or both
 # faces, after Kaufman's double-sided Truchet pentominoes.  The
 # enumeration, packing and corona searches live in polyform/; the
 # decoration in patterns/truchet.py.
@@ -27,6 +29,11 @@
 #   115-117.
 # - Craig S. Kaplan, "Heesch numbers of unmarked polyforms",
 #   Contributions to Discrete Mathematics 17(2) (2022), 150-171.
+# - Danielle Beauquier and Maurice Nivat, "On translating one polyomino
+#   to tile the plane", Discrete & Computational Geometry 6 (1991),
+#   575-592.
+# - Doris Schattschneider, "Will It Tile? Try the Conway Criterion!",
+#   Mathematics Magazine 53(4) (1980), 224-233.
 
 bl_info = {
     "name": "Polyforms",
@@ -54,6 +61,7 @@ try:
                                 mask_board, parallelogram_board,
                                 rect_board)
     from .polyform.heesch import coronas
+    from .polyform.tiling import classify, unfold
     from .patterns.truchet import Complex, Truchet
 except ImportError:                       # flat import outside the package
     from polyform.core import (HOST_ITEMS, HOSTS, boundary_loops, counts,
@@ -64,6 +72,7 @@ except ImportError:                       # flat import outside the package
     from polyform.pack import (Packing, box_board, hexagon_board,
                                mask_board, parallelogram_board, rect_board)
     from polyform.heesch import coronas
+    from polyform.tiling import classify, unfold
     from patterns.truchet import Complex, Truchet
 
 try:
@@ -545,6 +554,34 @@ def layout_corona(host_key, shape, levels, seed, node_limit,
     return pieces, lvl
 
 
+_MOTIONS_OF = {'FREE': 'FREE', 'ONE_SIDED': 'ROTATE', 'FIXED': 'TRANSLATE'}
+
+
+def layout_tiling(host_key, shape, which, time_limit, seed, copies=36):
+    """Classify one piece and lay out the answer: a window of the
+    periodic tiling found (pieces coloured by orientation, or so that
+    neighbours differ when there is only one), or else the piece with
+    the coronas found around it.  (pieces, verdict text, tiled)."""
+    r = classify(host_key, shape, _MOTIONS_OF[which], 6, time_limit,
+                 seed=seed)
+    if r['tiling'] is None:
+        pieces = [(shape, 0)]
+        for k, ring in enumerate(r['rings']):
+            pieces += [(cells, k + 1) for cells in ring]
+        return pieces, r['text'], False
+    host = HOSTS[host_key]
+    radius = 0.5 * np.sqrt(copies * len(shape) * host.cell_area)
+    got = unfold(host_key, r['tiling'], radius)
+    if r['orientations'] > 1:
+        pieces = [(cells, oi) for cells, _p, oi in got]
+        order = sorted({oi for _c, oi in pieces})
+        pieces = [(cells, order.index(oi)) for cells, oi in pieces]
+    else:
+        pieces = _colour_adjacent(host_key, [(cells, 0)
+                                             for cells, _p, _o in got])
+    return pieces, r['text'], True
+
+
 def scene_geometry(host_key, pieces, height, gap):
     """One mesh for all pieces: (verts, faces, piece index per face,
     top-face flags)."""
@@ -610,7 +647,12 @@ if _IN_BLENDER:
                    ('SINGLE', "One Piece", "A single piece"),
                    ('CORONA', "Heesch Coronas",
                     "Surround one piece by rings of copies of itself, as "
-                    "many rings deep as can be found")],
+                    "many rings deep as can be found"),
+                   ('TILING', "Will It Tile?",
+                    "Decide whether one piece tiles the plane: a periodic "
+                    "tiling found by exact cover on tori, shown and "
+                    "described, or else the rings of copies that can "
+                    "surround it")],
             default='ENUMERATE',
             description="What to build")
         host: EnumProperty(
@@ -680,8 +722,9 @@ if _IN_BLENDER:
         time_limit: FloatProperty(
             name="Time Limit", default=10.0, min=0.5, max=600.0,
             subtype='TIME_ABSOLUTE', unit='TIME_ABSOLUTE',
-            description="Packing and coronas: give up after this many "
-                        "seconds (coronas show the deepest rings found)")
+            description="Packing, coronas and Will It Tile?: give up "
+                        "after this many seconds (coronas show the "
+                        "deepest rings found)")
         levels: IntProperty(
             name="Rings", default=2, min=1, max=4,
             description="Coronas: how many rings to look for")
@@ -741,7 +784,16 @@ if _IN_BLENDER:
                 return [(shape, idx)], names, \
                     f"{family_name(host, n)} {names[idx]}"
             if HOSTS[host].dim == 3:
-                raise ValueError("coronas are for planar pieces")
+                raise ValueError("coronas and tilings are for planar "
+                                 "pieces")
+            if self.mode == 'TILING':
+                pieces, text, tiled = layout_tiling(
+                    host, shape, self.which, self.time_limit, self.seed)
+                # a found tiling is coloured like a packing, a failure
+                # like coronas (by ring)
+                return (pieces, names,
+                        f"{family_name(host, n)} {names[idx]}: {text}",
+                        'TILED' if tiled else 'CORONA')
             pieces, lvl = layout_corona(host, shape, self.levels,
                                         self.seed, self.node_limit,
                                         self.time_limit)
@@ -752,10 +804,12 @@ if _IN_BLENDER:
 
         def execute(self, context):
             try:
-                pieces, names, msg = self._pieces()
+                got = self._pieces()
             except ValueError as exc:
                 self.report({'ERROR'}, str(exc))
                 return {'CANCELLED'}
+            pieces, names, msg = got[:3]
+            shown = got[3] if len(got) > 3 else self.mode
             planar = HOSTS[self.host].dim == 2
             V, F, owner, top = scene_geometry(self.host, pieces,
                                               self.thickness, self.gap)
@@ -766,10 +820,10 @@ if _IN_BLENDER:
             me = bpy.data.meshes.new("Polyforms")
             me.from_pydata(V.tolist(), [], F)
             me.validate(clean_customdata=False)
-            mats = self._colours(pieces)
+            mats = self._colours(pieces, shown)
             for i, rgb in enumerate(mats['rgb']):
                 me.materials.append(_material(f"Polyform {i + 1}", rgb)
-                                    if self.mode != 'CORONA' else
+                                    if shown != 'CORONA' else
                                     _material(f"Polyform Ring {i}", rgb))
             if len(me.polygons) == len(F):
                 me.polygons.foreach_set(
@@ -789,8 +843,11 @@ if _IN_BLENDER:
             self.report({'INFO'}, msg)
             return {'FINISHED'}
 
-        def _colours(self, pieces):
-            if self.mode == 'CORONA':
+        def _colours(self, pieces, shown):
+            if shown == 'TILED':
+                return {'rgb': list(_PALETTE),
+                        'index': [c % len(_PALETTE) for _s, c in pieces]}
+            if shown == 'CORONA':
                 return {'rgb': _RING, 'index': [min(c, len(_RING) - 1)
                                                 for _s, c in pieces]}
             if self.color_by == 'PLAIN':
@@ -841,7 +898,8 @@ if _IN_BLENDER:
             col.prop(self, 'order')
             col.prop(self, 'which')
             m = self.mode
-            if m in ('SINGLE', 'CORONA') or (m == 'PACK' and self.repeat):
+            if m in ('SINGLE', 'CORONA', 'TILING') or \
+                    (m == 'PACK' and self.repeat):
                 col.prop(self, 'piece')
             if m == 'PACK':
                 col = lay.column(align=True)
@@ -881,11 +939,15 @@ if _IN_BLENDER:
                 col.prop(self, 'seed')
                 col.prop(self, 'node_limit')
                 col.prop(self, 'time_limit')
+            if m == 'TILING':
+                col = lay.column(align=True)
+                col.prop(self, 'seed')
+                col.prop(self, 'time_limit')
             col = lay.column(align=True)
             if self.host != 'CUBE':
                 col.prop(self, 'thickness')
             col.prop(self, 'gap')
-            if m != 'CORONA':
+            if m not in ('CORONA', 'TILING'):
                 col.prop(self, 'color_by')
             if self.host != 'CUBE':
                 col = lay.column(align=True)
@@ -1063,8 +1125,20 @@ def _selftest():
     tri = piece_set('TRI', 6)[0][0]
     if not truchet_strands(tri, 1):
         raise AssertionError("polyiamond decoration (k = 2) failed")
+    # Will It Tile?: a pentomino's tiling window, a holed heptomino
+    shapes, _n = piece_set('SQUARE', 5, 'FREE')
+    pieces, text, tiled = layout_tiling('SQUARE', shapes[0], 'FREE', 5, 0)
+    if not tiled or len(pieces) < 10:
+        raise AssertionError(f"pentomino tiling window: {text}")
+    V, F, owner, top = scene_geometry('SQUARE', pieces, 0.3, 0.08)
+    if not len(F):
+        raise AssertionError("tiling mesh")
+    holed = [s for s in piece_set('SQUARE', 7, 'FREE')[0] if holes(s)]
+    pieces, text, tiled = layout_tiling('SQUARE', holed[0], 'FREE', 3, 0)
+    if tiled or "hole" not in text:
+        raise AssertionError("holed heptomino reported as a tiler")
     print(f"polyform_generator: piece sets, five trays closed, inset, "
           f"6x10 and 8x8-hole packings, board areas, fitting, one-sided "
-          f"motions, coronas, decoration "
+          f"motions, coronas, tilings, decoration "
           f"({time.time() - t0:.1f} s)")
     print("RESULT: OK")
