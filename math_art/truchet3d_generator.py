@@ -71,6 +71,7 @@ def batwing_mesh(n, words, res, snap):
     V, F, orient = weld(V, F, keep=B['orient'])
     s = 2.0 / max(n)
     V = (V - 0.5 * np.array(n, float)) * s
+    B['traces'] = [(P - 0.5 * np.array(n, float)) * s for P in B['traces']]
     return V, F, orient, B
 
 
@@ -152,6 +153,15 @@ if _IN_BLENDER:
             name="Color by Orientation", default=True,
             description="Give each of the four tile orientations its own "
                         "color")
+        tile_edges: BoolProperty(
+            name="Tile Edges", default=True,
+            description="Sweep a tube along each cube's edge on the "
+                        "surface -- its trace on the cube faces -- so the "
+                        "tiles and the joins between them stand out")
+        edge_thickness: FloatProperty(
+            name="Edge Thickness", default=0.008, min=0.001, max=0.05,
+            step=0.1, precision=3,
+            description="Radius of the tile-edge tube")
 
         def execute(self, context):
             n = (self.cells_x, self.cells_y, self.cells_z)
@@ -185,6 +195,27 @@ if _IN_BLENDER:
                 mod = obj.modifiers.new("Thickness", 'SOLIDIFY')
                 mod.thickness = self.thickness
                 mod.offset = 0.0
+            if self.tile_edges and info['traces']:
+                cu = bpy.data.curves.new("Batwing Tile Edges", 'CURVE')
+                cu.dimensions = '3D'
+                cu.bevel_depth = self.edge_thickness
+                cu.bevel_resolution = 3
+                cu.use_fill_caps = True
+                for P in info['traces']:
+                    closed = len(P) > 3 and np.allclose(P[0], P[-1])
+                    if closed:
+                        P = P[:-1]
+                    sp = cu.splines.new('POLY')
+                    sp.points.add(len(P) - 1)
+                    sp.points.foreach_set(
+                        'co', np.hstack([P, np.ones((len(P), 1))])
+                        .astype(float).ravel())
+                    sp.use_cyclic_u = bool(closed)
+                cu.materials.append(_material("Batwing Tile Edge",
+                                              (0.04, 0.04, 0.05), 0.35))
+                eo = bpy.data.objects.new("Batwing Tile Edges", cu)
+                context.collection.objects.link(eo)
+                eo.parent = obj
             for o in context.selected_objects:
                 o.select_set(False)
             obj.select_set(True)
@@ -222,6 +253,9 @@ if _IN_BLENDER:
             col.prop(self, 'snap')
             col.prop(self, 'thickness')
             col.prop(self, 'color_tiles')
+            col.prop(self, 'tile_edges')
+            if self.tile_edges:
+                col.prop(self, 'edge_thickness')
 
     def _menu_func(self, context):
         self.layout.operator("mesh.truchet_3d_add", icon='MESH_CUBE')

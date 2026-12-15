@@ -285,9 +285,51 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
         iR, eR = side_data(hi, a, 0)
         gap_after = max(gap_after, _seam_gap(V[iL], _local(eL, iL),
                                              V[iR], _local(eR, iR)))
+    # The tile edges: the surface's trace on every cube face, drawn once
+    # per face -- each cell's low face along each axis, and the high face
+    # of the last cell -- so a join shared by two cells is not doubled.
+    traces = []
+    for ijk in cells:
+        for a in range(3):
+            sides = (0, 1) if ijk[a] == n[a] - 1 else (0,)
+            for side in sides:
+                _idx, E = side_data(ijk, a, side)
+                traces.extend(V[ch] for ch in _chains(E))
     return dict(V=V, faces=faces, cell=cell_of, orient=orient,
                 gap_before=gap_before, gap_after=gap_after,
-                seams=len(seams), words=words)
+                seams=len(seams), words=words, traces=traces)
+
+
+def _chains(E):
+    """Edges (k, 2) chained into vertex-index polylines, open or closed
+    (a closed one repeats its first index at the end)."""
+    adj = {}
+    for a, b in np.asarray(E, int).reshape(-1, 2):
+        adj.setdefault(int(a), []).append(int(b))
+        adj.setdefault(int(b), []).append(int(a))
+    used, out = set(), []
+    ends = [v for v, nb in adj.items() if len(nb) != 2]
+    for start in ends + list(adj):
+        for nxt in adj[start]:
+            if (min(start, nxt), max(start, nxt)) in used:
+                continue
+            ch = [start]
+            prev, cur = start, nxt
+            used.add((min(prev, cur), max(prev, cur)))
+            while True:
+                ch.append(cur)
+                if cur == start or len(adj[cur]) != 2:
+                    break
+                a, b = adj[cur]
+                nxt2 = b if a == prev else a
+                e = (min(cur, nxt2), max(cur, nxt2))
+                if e in used:
+                    break
+                used.add(e)
+                prev, cur = cur, nxt2
+            if len(ch) >= 2:
+                out.append(np.array(ch, int))
+    return out
 
 
 _CLASS = {(1.0, 1.0, 1.0): 0, (1.0, -1.0, 1.0): 1, (1.0, 1.0, -1.0): 2,
@@ -407,6 +449,14 @@ def _selftest():
         raise AssertionError("expected all four tile orientations")
     if orientations([[1, 0, 1]])[0] != [1, -1, -1, 1]:
         raise AssertionError("orientation parity")
+    # tile edges: every cube face of a block carries its trace once
+    B = block((2, 1, 1), [[1], [], []], 8)
+    faces_drawn = 3 + 2 * 2 + 2 * 2         # x: 3 planes; y, z: 2 per cell
+    if len(B['traces']) < 2 * faces_drawn:
+        raise AssertionError(f"tile edges: {len(B['traces'])} traces")
+    for P in B['traces']:
+        if not np.any(np.all(np.abs(P - np.round(P)) < 1e-6, axis=0)):
+            raise AssertionError("a tile edge leaves its cube face")
     print(f"truchet3d: batwing tile ({len(TF)} faces) centrally symmetric, "
           f"smooth centre ({turn:.1f} deg), "
           f"mirror seams exact, translation gap {B['gap_before']:.4f} -> "
