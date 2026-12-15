@@ -104,6 +104,7 @@ _MODULE_NAMES = [
     'hitomezashi_generator',
     'truchet_generator',
     'polyform_generator',
+    'truchet3d_generator',
     'collatz_tree_generator',
     'rectangle_dissection_generator',
     'invariant_manifold_generator',

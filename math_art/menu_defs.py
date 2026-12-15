@@ -279,6 +279,7 @@ PATTERNS = Menu(
         _e("mesh.hitomezashi_add", 'MESH_GRID'),
         _e("mesh.truchet_add", 'MESH_GRID'),
         _e("mesh.polyform_add", 'MESH_PLANE'),
+        _e("mesh.truchet_3d_add", 'MESH_CUBE'),
         _e("mesh.over_under_screen_add", 'MESH_GRID'),
         _e("mesh.knot_carpet_add", 'MESH_CIRCLE'),
         SEP,
