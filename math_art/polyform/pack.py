@@ -237,11 +237,13 @@ class Packing:
         self.area = area
         self.host = host
 
-    def solve(self, seed=None, node_limit=None):
-        """One packing as a list of (piece index, [cells]), or None."""
+    def solve(self, seed=None, node_limit=None, deadline=None):
+        """One packing as a list of (piece index, [cells]), or None.
+        `deadline` is a time.monotonic() value."""
         if not self.area_ok:
             return None
-        sol = self.cover.first(shuffle_seed=seed, node_limit=node_limit)
+        sol = self.cover.first(shuffle_seed=seed, node_limit=node_limit,
+                               deadline=deadline)
         if sol is None:
             return None
         return [(name[0], [self.cells[k] for k in self.where[name]])

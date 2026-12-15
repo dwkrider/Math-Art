@@ -49,6 +49,7 @@ try:
                                 family_name, free_forms, holes,
                                 piece_names, symmetry_order, _vkey,
                                 cell_key, CubicHost)
+    from .polyform.pack import _lattice_uv
     from .polyform.pack import (Packing, box_board, hexagon_board,
                                 mask_board, parallelogram_board,
                                 rect_board)
@@ -59,6 +60,7 @@ except ImportError:                       # flat import outside the package
                                family_name, free_forms, holes,
                                piece_names, symmetry_order, _vkey,
                                cell_key, CubicHost)
+    from polyform.pack import _lattice_uv
     from polyform.pack import (Packing, box_board, hexagon_board,
                                mask_board, parallelogram_board, rect_board)
     from polyform.heesch import coronas
@@ -109,7 +111,7 @@ def piece_set(host_key, n, which='FREE'):
     """The n-forms as shapes: FREE (turning over allowed), ONE_SIDED
     (mirror pairs counted twice) or FIXED (every orientation)."""
     if n > MAX_ORDER[host_key]:
-        raise ValueError(f"{family_name(host_key, n)}es are too many to "
+        raise ValueError(f"{family_plural(host_key, n)} are too many to "
                          f"lay out; the limit is order "
                          f"{MAX_ORDER[host_key]}")
     forms = free_forms(host_key, n)
@@ -394,8 +396,41 @@ def fit_board(host_key, kind, w, h, d, want, multiple_of=None):
     return None if best is None else best[1:]
 
 
+def family_plural(host_key, n):
+    """'pentominoes', 'hexiamonds', 'tetrahexes', 'pentakites'."""
+    name = family_name(host_key, n)
+    return name + ("es" if name.endswith(("o", "x")) else "s")
+
+
+def trimmed_board(host_key, w, h, target):
+    """Exactly `target` cells: the ones nearest the middle of a w x h
+    board (lattice parallelogram, or rectangle on squares), measured in
+    the board's own axes so the region keeps the board's proportions;
+    the outermost row is filled partly, in order."""
+    w, h = max(w, 1), max(h, 1)
+    per = 1 if host_key == 'SQUARE' else _PER_UNIT[host_key]
+    k = 1
+    while per * (k * w) * (k * h) < 2 * target:
+        k += 1
+    big = (rect_board(k * w, k * h) if host_key == 'SQUARE' else
+           parallelogram_board(host_key, k * w, k * h))
+    host = HOSTS[host_key]
+    uv = {}
+    for key, c in big.items():
+        p = host.centroid(c)
+        uv[key] = np.array(p if host_key == 'SQUARE' else _lattice_uv(p))
+    mid = np.mean(list(uv.values()), axis=0)
+
+    def rank(key):
+        du, dv = uv[key] - mid
+        m = max(abs(du) / w, abs(dv) / h)
+        return (round(m, 6), round(dv, 6), round(du, 6))
+    keep = sorted(big, key=rank)[:target]
+    return {key: big[key] for key in keep}
+
+
 def layout_pack(host_key, n, which, kind, w, h, d, mask, repeat_piece,
-                seed, node_limit, fit=False):
+                seed, node_limit, fit=False, time_limit=None):
     """Pack the pieces.  Returns (pieces, names, (w, h, d) used, note).
     With `fit`, a board whose area does not suit the pieces is resized
     to the nearest one that does."""
@@ -408,12 +443,21 @@ def layout_pack(host_key, n, which, kind, w, h, d, mask, repeat_piece,
     good = (area > 0 and area % size == 0) if repeat_piece \
         else area == need
     note = ""
+    cells = None
     if not good:
+        fam = family_plural(host_key, n)
+        what = (f"copies of a {size}-cell piece need a multiple of {size} "
+                f"cells" if repeat_piece else
+                f"the {len(shapes)} {which.lower().replace('_', '-')} {fam} "
+                f"cover {need} cells")
+        if not fit:
+            raise ValueError(f"{what}, but the board has {area}; turn on "
+                             f"Fit Board to resize it automatically")
         mult = size if repeat_piece else None
-        dims = fit_board(host_key, kind, w, h, d, need, mult)             if fit else None
+        dims = fit_board(host_key, kind, w, h, d, need, mult)
         base = {'HOLED_SQUARE': 'RECTANGLE', 'MASK': 'RECTANGLE',
                 'HEXAGON': 'PARALLELOGRAM'}.get(kind)
-        if fit and dims is None and base:
+        if dims is None and base:
             # no board of this shape has the right area (90 cells is no
             # square less a centred square): use the plain shape instead
             dims = fit_board(host_key, base, w, h, d, need, mult)
@@ -421,23 +465,22 @@ def layout_pack(host_key, n, which, kind, w, h, d, mask, repeat_piece,
                 note = (f"no {kind.lower().replace('_', ' ')} board has "
                         f"{need} cells, so a {base.lower()} was used; ")
                 kind = base
-        if dims is None:
-            fam = family_name(host_key, n)
-            what = (f"copies of a {size}-cell piece need a multiple of "
-                    f"{size} cells" if repeat_piece else
-                    f"the {len(shapes)} {which.lower().replace('_', '-')} "
-                    f"{fam}es cover {need} cells")
-            hint = "" if fit or kind == 'MASK' else \
-                "; turn on Fit Board to resize it automatically"
-            if fit and kind != 'MASK':
-                hint = "; no board of this shape has that many cells, " \
-                       "try another shape"
-            raise ValueError(f"{what}, but the board has {area}{hint}")
-        w, h, d = dims
-        note += (f"board resized to "
-                 f"{board_area(host_key, kind, w, h, d)} cells to fit the "
-                 f"pieces")
-    cells = make_board(host_key, kind, w, h, d, mask)
+        if dims is not None:
+            w, h, d = dims
+            note += (f"board resized to "
+                     f"{board_area(host_key, kind, w, h, d)} cells to fit "
+                     f"the pieces")
+        else:
+            # boards built from whole hexagons hold a multiple of 6 kites,
+            # and lattice parallelograms an even number of triangles: take
+            # exactly the cells needed, nearest the middle of the board
+            target = need if not repeat_piece else                 max(size, size * round(max(area, size) / size))
+            cells = trimmed_board(host_key, w, h, target)
+            note = (f"no whole {kind.lower()} has {target} cells, so the "
+                    f"{target} cells nearest the middle of one were used "
+                    f"(the last row is partly filled)")
+    if cells is None:
+        cells = make_board(host_key, kind, w, h, d, mask)
     if not cells:
         raise ValueError("the board is empty")
     motion = MOTIONS[which]
@@ -446,10 +489,17 @@ def layout_pack(host_key, n, which, kind, w, h, d, mask, repeat_piece,
                      flip=motion)
     else:
         pk = Packing(host_key, shapes, cells, flip=motion)
-    sol = pk.solve(seed=seed, node_limit=node_limit)
+    import time
+    t0 = time.monotonic()
+    deadline = None if time_limit is None else t0 + time_limit
+    sol = pk.solve(seed=seed, node_limit=node_limit, deadline=deadline)
     if sol is None:
-        raise ValueError("no packing found (none exists, or the search "
-                         "limit was reached; raise Search Limit or try "
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ValueError(f"no packing found within {time_limit:g} s; "
+                             f"raise Time Limit or try another seed (it "
+                             f"may also have no solution)")
+        raise ValueError("no packing found: none exists, or the search "
+                         "limit was reached (raise Search Limit or try "
                          "another seed)")
     out = [(piece_cells, pi if not repeat_piece else j)
            for j, (pi, piece_cells) in enumerate(sol)]
@@ -630,8 +680,8 @@ if _IN_BLENDER:
         time_limit: FloatProperty(
             name="Time Limit", default=10.0, min=0.5, max=600.0,
             subtype='TIME_ABSOLUTE', unit='TIME_ABSOLUTE',
-            description="Coronas: give up after this many seconds and "
-                        "show the deepest rings found")
+            description="Packing and coronas: give up after this many "
+                        "seconds (coronas show the deepest rings found)")
         levels: IntProperty(
             name="Rings", default=2, min=1, max=4,
             description="Coronas: how many rings to look for")
@@ -669,14 +719,15 @@ if _IN_BLENDER:
             if self.mode == 'ENUMERATE':
                 pieces, names = layout_enumerate(host, n, self.which)
                 msg = (f"{len(pieces)} {self.which.lower().replace('_', '-')}"
-                       f" {family_name(host, n)}es")
+                       f" {family_plural(host, n)}")
                 return pieces, names, msg
             if self.mode == 'PACK':
                 pieces, names, dims, note = layout_pack(
                     host, n, self.which, self.board, self.width,
                     self.height, self.depth, self.mask,
                     self.piece if self.repeat else 0, self.seed,
-                    self.node_limit, fit=self.fit_board)
+                    self.node_limit, fit=self.fit_board,
+                    time_limit=self.time_limit)
                 if note:            # show the board actually used
                     self.width, self.height, self.depth, kind = dims
                     if self.host != 'CUBE':
@@ -824,13 +875,12 @@ if _IN_BLENDER:
                 except ValueError:
                     pass
             if m == 'CORONA':
-                col = lay.column(align=True)
-                col.prop(self, 'levels')
-                col.prop(self, 'time_limit')
+                lay.prop(self, 'levels')
             if m in ('PACK', 'CORONA'):
                 col = lay.column(align=True)
                 col.prop(self, 'seed')
                 col.prop(self, 'node_limit')
+                col.prop(self, 'time_limit')
             col = lay.column(align=True)
             if self.host != 'CUBE':
                 col.prop(self, 'thickness')
@@ -971,6 +1021,35 @@ def _selftest():
     for cells, pi in pieces:
         if host.free_key(cells, host.rotations) !=                 host.free_key(shapes[pi], host.rotations):
             raise AssertionError("a one-sided piece was turned over")
+    # the reported kite case: 27 pentakites (135 cells) fit no whole
+    # parallelogram (6 kites per hexagon), so a trimmed 135-cell board is
+    # used; with a short time limit the search stops and says so
+    cells = trimmed_board('KITE', 10, 6, 135)
+    if len(cells) != 135:
+        raise AssertionError("trimmed kite board has the wrong size")
+    _ck = cell_key
+    seen, stack = set(), [next(iter(cells))]
+    while stack:                                # the board is connected
+        k = stack.pop()
+        if k in seen:
+            continue
+        seen.add(k)
+        stack += [_ck(n) for n in HOSTS['KITE'].neighbours(cells[k])
+                  if _ck(n) in cells]
+    if len(seen) != 135:
+        raise AssertionError("trimmed kite board is not connected")
+    import time as _t
+    t = _t.monotonic()
+    try:
+        layout_pack('KITE', 5, 'FREE', 'PARALLELOGRAM', 10, 6, 1, '', 0, 0,
+                    200000000, fit=True, time_limit=1.0)
+    except ValueError as exc:
+        if "within 1 s" not in str(exc):
+            raise
+    if _t.monotonic() - t > 4.0:
+        raise AssertionError("the packing time limit was not honoured")
+    if family_plural('KITE', 5) != "pentakites" or             family_plural('SQUARE', 5) != "pentominoes":
+        raise AssertionError("plurals")
     # coronas: a square ringed twice
     pieces, lvl = layout_corona('SQUARE', piece_set('SQUARE', 1)[0][0], 2,
                                 0, 200000)
