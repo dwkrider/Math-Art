@@ -8,7 +8,12 @@
 # non-crossing matchings, arcs that meet every edge at right angles, the
 # parity rule for odd faces, the two-colouring and its torus obstruction
 # (an m x n torus field 2-colours iff m and n are both even), and the
-# merge that threads a whole field onto one closed path.
+# merge that threads a whole field onto one closed path (on an open patch
+# after closing its border).  On the sphere the arcs are Zucker's small
+# circles, square to the great-circle edges.  Three further arrangements
+# make pictures: a flexible duotone mosaic of an image (Bosch and
+# Colley), a line of text written by the regions (after Reimann), and
+# Carlson's multi-scale winged tiles (patterns/truchet_multiscale.py).
 #
 # References:
 # - Sebastien Truchet, "Memoire sur les combinaisons", Memoires de
@@ -27,6 +32,12 @@
 #   Mathematics and the Arts 2(4) (2008), 189-196.
 # - Philippe Esperet and Denis Girou, "Coloriage du pavage dit de
 #   Truchet", Cahiers GUTenberg 31 (1998), 5-18.
+# - David A. Reimann, "Text from Truchet Tiles", Bridges 2009, 325-326.
+# - Robert Bosch and Urchin Colley, "Figurative mosaics from flexible
+#   Truchet tiles", Journal of Mathematics and the Arts 7(3-4) (2013),
+#   122-135.
+# - Matt Zucker, "Squiggle Orbs: Segmented-Torus Truchet Tilings of the
+#   Sphere", Bridges 2025, 531-534.
 
 bl_info = {
     "name": "Truchet Tiles",
@@ -48,14 +59,16 @@ try:
     from .patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                    conformal_ratio, cube_sphere, homology,
                                    mean_edge, plane_complex, torus_complex,
-                                   Complex)
+                                   Complex, text_complex)
+    from .patterns import truchet_multiscale as msc
     from .patterns.ribbon import miter_ribbon, band_ribbon_faces
     from .tiling_generator import TILING_ITEMS, substrate_faces
 except ImportError:                       # flat import outside the package
     from patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                   conformal_ratio, cube_sphere, homology,
                                   mean_edge, plane_complex, torus_complex,
-                                  Complex)
+                                  Complex, text_complex)
+    from patterns import truchet_multiscale as msc
     from patterns.ribbon import miter_ribbon, band_ribbon_faces
     from tiling_generator import TILING_ITEMS, substrate_faces
 
@@ -91,7 +104,76 @@ ASSEMBLY_ITEMS = [
     ('GRADIENT', "Gradient",
      "The chance of each tile ramps across the patch, from one tile on "
      "the left to the other on the right"),
+    ('IMAGE', "Picture",
+     "Square tiles as a flexible duotone mosaic (Bosch and Colley): each "
+     "tile's arcs are bent until its light area matches the brightness "
+     "of a picture"),
+    ('TEXT', "Text",
+     "A line of text written by the regions of a square arc tiling, on a "
+     "grid turned 45 degrees (after Reimann)"),
+    ('MULTISCALE', "Multi-Scale",
+     "Carlson's winged tiles at several sizes at once, the two colours "
+     "swapping at every halving; a flat layered panel"),
 ]
+
+PICTURE_ITEMS = [
+    ('BALL', "Shaded Ball", "A lit sphere on a dark ground"),
+    ('RINGS', "Rings", "Concentric rings of brightness"),
+    ('GRADIENT', "Gradient", "Dark on the left to light on the right"),
+    ('IMAGE', "Image", "An image loaded in this file, by name"),
+]
+
+
+def picture_function(kind, pixels=None, invert=False):
+    """brightness(u, v) in [0, 1] over the unit square.  `pixels` is an
+    (h, w) luminance array for IMAGE, sampled centre-cropped to a square
+    so the picture keeps its proportions."""
+    if kind == 'IMAGE' and pixels is not None and pixels.size:
+        h, w = pixels.shape
+        side = min(h, w)
+        y0, x0 = (h - side) // 2, (w - side) // 2
+
+        def f(u, v):
+            x = x0 + min(int(u * side), side - 1)
+            y = y0 + min(int(v * side), side - 1)
+            return float(pixels[y, x])
+    elif kind == 'RINGS':
+        def f(u, v):
+            r = np.hypot(u - 0.5, v - 0.5)
+            return 0.5 + 0.5 * np.cos(2 * pi * 3.5 * r)
+    elif kind == 'GRADIENT':
+        def f(u, v):
+            return u
+    else:
+        L = np.array([-0.5, 0.6, 0.62])
+        L /= np.linalg.norm(L)
+
+        def f(u, v):
+            x, y = (u - 0.5) / 0.42, (v - 0.5) / 0.42
+            r2 = x * x + y * y
+            if r2 >= 1:
+                return 0.08
+            return 0.1 + 0.9 * max(0.0, L @ (x, y, np.sqrt(1 - r2)))
+    if invert:
+        return lambda u, v: 1.0 - f(u, v)
+    return f
+
+
+def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step):
+    """(verts, faces, mats) of a Carlson multi-scale panel, centred and
+    2 across, each painting layer raised `step` above the one below."""
+    P = msc.pattern(cols, cols, depth, chance, motifs, seed,
+                    n=max(4 * (samples // 2), 12))
+    k = 2.0 / cols
+    verts, faces, mats = [], [], []
+    for d, layer, colour, poly in P:
+        z = (d * 4 + layer) * step
+        b0 = len(verts)
+        Q = (poly - 0.5 * cols) * k
+        verts.extend((q[0], q[1], z) for q in Q)
+        faces.append(tuple(range(b0, b0 + len(Q))))
+        mats.append(colour)
+    return np.array(verts, float), faces, mats
 
 
 def build_complex(surface, tiling, size, torus_cells, tube_ratio,
@@ -130,14 +212,12 @@ def strand_polylines(tr, samples, style, curvature, lift, bridge):
     for closed, steps in tr.strands():
         pts = []
         for fi, (a, b) in steps:
-            loc = tr.curve(fi, (a, b), samples, style, curvature)
-            fr = tr.frames[fi]
-            P = fr.to3d(loc)
-            h = np.full(len(loc), lift)
+            P, N = tr.step_points(fi, (a, b), samples, style, curvature)
+            h = np.full(len(P), lift)
             if bridge and over.get((fi, tuple(sorted((a, b))))):
-                h = h + bridge * np.sin(np.linspace(0, pi, len(loc)))
+                h = h + bridge * np.sin(np.linspace(0, pi, len(P)))
             if np.any(h):
-                P = P + h[:, None] * fr.normal(loc)
+                P = P + h[:, None] * N
             if pts:
                 P = P[1:]
             pts.extend(P)
@@ -156,10 +236,24 @@ def region_mesh(tr, samples, style, curvature, relief, base, flat,
     triangulated in its face's own parameters."""
     ok, colour = tr.two_colouring()
     verts, faces, mats = [], [], []
+    letters = getattr(tr.cx, 'letters', None)
+    lc = {}
+    if letters:
+        # corners of each face that are letter pixels (text panels)
+        for fi, f in enumerate(tr.cx.faces):
+            for c in range(len(f)):
+                i, j = tr.cx.vgrid[f[c]]
+                if (i + j) % 2 == 0 and ((i + j) // 2,
+                                         (j - i) // 2) in letters:
+                    lc.setdefault(fi, []).append(tr.frames[fi].local[c])
     for fi, bit, poly in tr.regions(samples, style, curvature):
-        c = (colour[fi] ^ bit) if ok else 0
+        c = (colour[fi] ^ bit ^ tr.flip) if ok else 0
+        if fi in lc and c == 1 and any(
+                np.min(np.abs(poly - q).sum(axis=1)) < 1e-9
+                for q in lc[fi]):
+            c = 2                              # a letter: its own colour
         if flat:
-            top = base + (relief if c else 0.0)
+            top = base + (relief * (1.6 if c == 2 else 1.0) if c else 0.0)
             P = tr.frames[fi].to3d(poly)
             n = len(P)
             b0 = len(verts)
@@ -364,6 +458,48 @@ if _IN_BLENDER:
         word_b: StringProperty(
             name="Row Word", default="0011",
             description="Two Words: one bit per row")
+        close_border: BoolProperty(
+            name="Close at Border", default=True,
+            description="One Closed Path on an open patch: join the "
+                        "points on the patch's edge in pairs just outside "
+                        "it, so no strand is left open and the whole "
+                        "field can become a single loop")
+        picture: EnumProperty(
+            name="Picture", items=PICTURE_ITEMS, default='BALL',
+            description="Picture: what the mosaic shows")
+        image_name: StringProperty(
+            name="Image", default="",
+            description="Picture: the name of an image loaded in this "
+                        "file (open one in the Image Editor first)")
+        invert: BoolProperty(
+            name="Invert", default=False,
+            description="Picture: swap light and dark")
+        text: StringProperty(
+            name="Text", default="TRUCHET",
+            description="Text: the line to write (letters, digits and "
+                        ". , ! ? - + = ' &)")
+        text_background: EnumProperty(
+            name="Background",
+            items=[('QUIET', "Dots",
+                    "Background tiles all turned the same way, leaving "
+                    "rows of small discs"),
+                   ('RANDOM', "Random", "Background tiles at random")],
+            default='QUIET',
+            description="Text: the tiles away from the letters")
+        ms_tiles: IntProperty(
+            name="Tiles Across", default=3, min=1, max=10,
+            description="Multi-Scale: the largest tiles along each side")
+        ms_depth: IntProperty(
+            name="Levels", default=3, min=0, max=5,
+            description="Multi-Scale: how many times a tile may be halved")
+        ms_split: FloatProperty(
+            name="Split Chance", default=0.5, min=0.0, max=1.0,
+            description="Multi-Scale: the chance that a tile is split into "
+                        "four half-size tiles")
+        ms_motifs: EnumProperty(
+            name="Motifs", items=msc.MOTIF_SET_ITEMS, default='ARCS',
+            description="Multi-Scale: which of Carlson's fifteen winged "
+                        "motifs the tiles are drawn from")
         arc_style: EnumProperty(
             name="Curve",
             items=[('CIRCULAR', "Circular Arcs",
@@ -432,26 +568,98 @@ if _IN_BLENDER:
                                  self.conformal, self.sphere_grid,
                                  self.spherify)
 
+        def _picture(self):
+            pix = None
+            if self.picture == 'IMAGE':
+                img = bpy.data.images.get(self.image_name)
+                if img is None:
+                    raise ValueError("Picture: no image named "
+                                     f"{self.image_name!r} is loaded; open "
+                                     "one in the Image Editor first")
+                w, h = img.size
+                if not w or not h:
+                    raise ValueError("Picture: the image has no pixels")
+                a = np.empty(w * h * 4, np.float32)
+                img.pixels.foreach_get(a)
+                a = a.reshape(h, w, 4)
+                pix = (0.2126 * a[..., 0] + 0.7152 * a[..., 1]
+                       + 0.0722 * a[..., 2])
+            return picture_function(self.picture, pix, self.invert)
+
+        def _multiscale(self, context):
+            L = 2.0 / self.ms_tiles
+            V, F, M = multiscale_mesh(self.ms_tiles, self.ms_depth,
+                                      self.ms_split, self.ms_motifs,
+                                      self.seed, self.samples,
+                                      0.002 * L)
+            me = bpy.data.meshes.new("Truchet Multi-Scale")
+            me.from_pydata(V.tolist(), [], F)
+            me.validate(clean_customdata=False)
+            me.materials.append(_material("Truchet Dark", _INK[0]))
+            me.materials.append(_material("Truchet Light", _INK[1]))
+            if len(me.polygons) == len(F):
+                me.polygons.foreach_set('material_index', M)
+            me.update()
+            obj = bpy.data.objects.new("Truchet Multi-Scale", me)
+            context.collection.objects.link(obj)
+            obj.location = context.scene.cursor.location
+            for o in context.selected_objects:
+                o.select_set(False)
+            obj.select_set(True)
+            context.view_layer.objects.active = obj
+            n = sum(1 for _d, l, _c, _p in msc.pattern(
+                self.ms_tiles, self.ms_tiles, self.ms_depth, self.ms_split,
+                self.ms_motifs, self.seed, 4) if l == 0)
+            self.report({'INFO'}, f"{n} winged tiles over "
+                                  f"{self.ms_depth + 1} scales")
+            return {'FINISHED'}
+
         def execute(self, context):
+            if self.assembly == 'MULTISCALE':
+                return self._multiscale(context)
+            notes = []
+            surface = self.surface
             try:
-                cx = self._complex(context)
+                if self.assembly == 'TEXT':
+                    cx = text_complex(self.text)
+                    if surface != 'PLANE':
+                        notes.append("text is written on a flat panel")
+                    surface = 'PLANE'
+                    if not cx.letters:
+                        notes.append("no drawable characters in the text")
+                elif self.assembly == 'IMAGE':
+                    cx = build_complex('PLANE', 'SQUARE', self.size, 0, 0,
+                                       0, 0, 0)
+                    if surface != 'PLANE' or self.tiling != 'SQUARE':
+                        notes.append("the picture mosaic uses the square "
+                                     "tiling on a flat panel")
+                    surface = 'PLANE'
+                else:
+                    cx = self._complex(context)
+                pic = self._picture() if self.assembly == 'IMAGE' else None
                 k = even_points(cx, self.points)
-                tr = Truchet(cx, k, self.tile_set)
+                tileset = self.tile_set
+                if self.assembly in ('IMAGE', 'TEXT'):
+                    k, tileset = 1, 'CORNERS'
+                tr = Truchet(cx, k, tileset)
+                close = (self.close_border and self.assembly == 'ONE_LOOP'
+                         and bool(cx.boundary_edges()))
                 tr.assemble(self.assembly, self.seed, self.word_a,
-                            self.word_b, self.bias)
+                            self.word_b, self.bias, close=close,
+                            image=pic,
+                            quiet=self.text_background == 'QUIET')
             except ValueError as exc:
                 self.report({'ERROR'}, str(exc))
                 return {'CANCELLED'}
-            notes = []
             if k != self.points:
                 notes.append(f"{k} points per edge (odd faces need an "
                              f"even count)")
             if tr.fallback:
                 notes.append("odd faces use every non-crossing tile")
-            flat = self.surface == 'PLANE'
+            flat = surface == 'PLANE'
             L = mean_edge(cx)
             width = self.width * L
-            crossing = self.tile_set == 'CROSSING'
+            crossing = tileset == 'CROSSING'
             made = []
             region_obj = None
             top = 0.0
@@ -475,6 +683,9 @@ if _IN_BLENDER:
                     me.validate(clean_customdata=False)
                     me.materials.append(_material("Truchet Dark", _INK[0]))
                     me.materials.append(_material("Truchet Light", _INK[1]))
+                    if 2 in M:
+                        me.materials.append(_material("Truchet Letter",
+                                                      _STRAND))
                     if len(me.polygons) == len(F):
                         me.polygons.foreach_set('material_index', M)
                     if not flat:
@@ -503,7 +714,7 @@ if _IN_BLENDER:
                 made.append(obj)
 
             cursor = context.scene.cursor.location
-            if self.surface != 'ACTIVE_OBJECT':
+            if surface != 'ACTIVE_OBJECT':
                 made[0].location = cursor
             for o in context.selected_objects:
                 o.select_set(False)
@@ -516,8 +727,11 @@ if _IN_BLENDER:
                    f"{loops} loops, {len(strands) - loops} open paths")
             if self.assembly == 'ONE_LOOP' and len(strands) > loops:
                 notes.append("strands that reach the edge of the patch "
-                             "stay open; on a torus or sphere the field "
-                             "closes into one loop")
+                             "stay open; turn on Close at Border to join "
+                             "them")
+            elif self.assembly == 'ONE_LOOP' and loops > 1:
+                notes.append("no single tile change joins the remaining "
+                             "loops; another seed or tile set may")
             if notes:
                 msg += "; " + "; ".join(notes)
             self.report({'INFO'}, msg)
@@ -580,6 +794,43 @@ if _IN_BLENDER:
         def draw(self, context):
             lay = self.layout
             lay.use_property_split = True
+            a = self.assembly
+            if a == 'MULTISCALE':
+                lay.prop(self, 'assembly')
+                col = lay.column(align=True)
+                col.prop(self, 'ms_tiles')
+                col.prop(self, 'ms_depth')
+                col.prop(self, 'ms_split')
+                col.prop(self, 'ms_motifs')
+                col.prop(self, 'seed')
+                lay.prop(self, 'samples')
+                return
+            if a in ('IMAGE', 'TEXT'):
+                lay.prop(self, 'assembly')
+                col = lay.column(align=True)
+                if a == 'IMAGE':
+                    col.prop(self, 'size')
+                    col.prop(self, 'picture')
+                    if self.picture == 'IMAGE':
+                        col.prop_search(self, 'image_name', bpy.data,
+                                        'images')
+                    col.prop(self, 'invert')
+                else:
+                    col.prop(self, 'text')
+                    col.prop(self, 'text_background')
+                    if self.text_background == 'RANDOM':
+                        col.prop(self, 'seed')
+                lay.prop(self, 'samples')
+                lay.prop(self, 'output')
+                if self.output != 'STRANDS':
+                    col = lay.column(align=True)
+                    col.prop(self, 'relief')
+                    col.prop(self, 'base')
+                if self.output != 'DUOTONE':
+                    col = lay.column(align=True)
+                    col.prop(self, 'strand_style')
+                    col.prop(self, 'width')
+                return
             lay.prop(self, 'surface')
             s = self.surface
             col = lay.column(align=True)
@@ -606,6 +857,9 @@ if _IN_BLENDER:
             if self.assembly == 'WORDS':
                 col.prop(self, 'word_a')
                 col.prop(self, 'word_b')
+            if self.assembly == 'ONE_LOOP' and s in ('PLANE',
+                                                      'ACTIVE_OBJECT'):
+                col.prop(self, 'close_border')
             col = lay.column(align=True)
             col.prop(self, 'arc_style')
             if self.arc_style == 'BEZIER':
@@ -697,6 +951,29 @@ def _selftest():
                      0.05, 0.02, 0.0)
     if not len(F):
         raise AssertionError("bands failed")
+    # the picture, text and multi-scale arrangements build
+    for kind in ('BALL', 'RINGS', 'GRADIENT'):
+        f = picture_function(kind)
+        tr = Truchet(build_complex('PLANE', 'SQUARE', 5, 0, 0, 0, 0, 0),
+                     1, 'CORNERS')
+        tr.assemble('IMAGE', image=f)
+        Vr, Fr, Mr, ok = region_mesh(tr, 6, 'CIRCULAR', KAPPA, 0.02,
+                                     0.01, True)
+        if not ok or not len(Fr):
+            raise AssertionError(f"picture {kind} failed")
+    img = picture_function('IMAGE', np.linspace(0, 1, 12)[None, :]
+                           .repeat(8, 0))
+    if not (img(0.0, 0.5) < img(0.99, 0.5)):
+        raise AssertionError("image sampling")
+    tr = Truchet(text_complex("Hi!"), 1, 'CORNERS')
+    tr.assemble('TEXT', quiet=False, seed=2)
+    Vr, Fr, Mr, ok = region_mesh(tr, 6, 'CIRCULAR', KAPPA, 0.02, 0.01,
+                                 True)
+    if not ok or np.abs(Vr[:, :2]).max() > 1.0 + 1e-9 or 2 not in Mr:
+        raise AssertionError("text panel")
+    Vm, Fm, Mm = multiscale_mesh(2, 2, 0.6, 'ALL', 1, 12, 0.002)
+    if len(Fm) != len(Mm) or not np.all(np.isfinite(Vm)):
+        raise AssertionError("multi-scale mesh")
     tri = _triangulate(np.array([(0, 0), (2, 0), (2, 2), (1, 0.5),
                                  (0, 2)], float))
     if len(tri) != 3:

@@ -36,6 +36,26 @@
 # an m x n flat torus iff m and n are both even.  Truchet's own tiles,
 # read for their black and white regions, are this colouring.
 #
+# On a sphere the edges are great-circle arcs, and the curve is the small
+# circle about the point where the two edges' great circles meet (Matt
+# Zucker's construction): every great circle through that pole crosses
+# the small circle square, so the right angles are exact on the sphere
+# itself, not just in the flat parameter square.
+#
+# An open patch can be closed: pair the boundary points round each
+# boundary component with arcs just outside the patch (close_border), and
+# then every strand is a loop and the merge can thread them into one.
+#
+# Pictures.  The IMAGE arrangement is Bosch and Colley's flexible duotone
+# tile: on a square grid the corner regions are checkerboard-coloured
+# whatever the tiles, so choosing a tile chooses whether its two corner
+# discs or its central band is light, and moving the arc centres along
+# the diagonal (endpoints fixed) dials its brightness anywhere in
+# 0.30-0.70.  The TEXT arrangement writes letters with the regions: on a
+# square grid the vertices of one parity form a 45-degree lattice, each
+# cell joins or separates its two such vertices, so a pixel font laid on
+# that lattice decides every cell its letters touch.
+#
 # The cube census.  The 2^6 Smith fields on a cube fall into 8 classes
 # under rotation (7 with reflections), with 1 to 4 loops.
 #
@@ -64,6 +84,15 @@
 # - E. A. Lord and S. Ranganathan, "Truchet Tilings and their
 #   Generalisations", Resonance 11(6) (2006), 42-50 -- loop statistics
 #   of random fields (after Clifford A. Pickover, 1990).
+# - David A. Reimann, "Text from Truchet Tiles", Bridges 2009, 325-326
+#   -- letters drawn by the regions of a Smith tiling (the font and the
+#   tile rule here are this module's own).
+# - Robert Bosch and Urchin Colley, "Figurative mosaics from flexible
+#   Truchet tiles", Journal of Mathematics and the Arts 7(3-4) (2013),
+#   122-135 -- duotone tiles flexed to a target brightness.
+# - Matt Zucker, "Squiggle Orbs: Segmented-Torus Truchet Tilings of the
+#   Sphere", Bridges 2025, 531-534 -- the small-circle arc that meets
+#   great-circle edges at right angles.
 
 import random
 from math import atan2, cos, sin, hypot, pi, sqrt, comb
@@ -104,6 +133,7 @@ class Complex:
         self.kind = [kind] * len(faces) if isinstance(kind, str) else             list(kind)
         self.addr = addr
         self.project = project
+        self.sphere_radius = None     # set when the faces tile a sphere
         if edges is None:
             edges = []
             for f in self.faces:
@@ -312,6 +342,32 @@ class _FaceFrame:
                     + s * t * P[2] + (1 - s) * t * P[3])
         return self.c + q[:, 0:1] * self.ax + q[:, 1:2] * self.ay
 
+    def unproject(self, X, guess):
+        """Local coordinates whose 3-D image lies along the directions
+        X from the origin (a radial projection, as onto a sphere):
+        Gauss-Newton from `guess`, solving B(s, t) x X = 0."""
+        q = np.array(guess, float)
+        X = X / np.linalg.norm(X, axis=1, keepdims=True)
+        P = self.P
+        for _ in range(8):
+            s, t = q[:, 0:1], q[:, 1:2]
+            B = self._to3d(q)
+            ds = (1 - t) * (P[1] - P[0]) + t * (P[2] - P[3])
+            dt = (1 - s) * (P[3] - P[0]) + s * (P[2] - P[1])
+            F = np.cross(B, X)
+            Js = np.cross(ds, X)
+            Jt = np.cross(dt, X)
+            a = (Js * Js).sum(1)
+            b = (Js * Jt).sum(1)
+            d = (Jt * Jt).sum(1)
+            gs = (Js * F).sum(1)
+            gt = (Jt * F).sum(1)
+            det = a * d - b * b
+            det = np.where(np.abs(det) < 1e-18, 1e-18, det)
+            q[:, 0] -= (d * gs - b * gt) / det
+            q[:, 1] -= (a * gt - b * gs) / det
+        return q
+
     def normal(self, q):
         """Unit surface normal at local points q."""
         q = np.atleast_2d(q)
@@ -410,6 +466,10 @@ class Truchet:
         self.tiles = [self.choices[len(f)][0] for f in cx.faces]
         self.frames = [_FaceFrame(cx.V[f], cx.kind[fi], cx.project)
                        for fi, f in enumerate(cx.faces)]
+        self.border = []        # closing arcs outside the patch
+        self.exact_sphere = True
+        self.flex = {}          # face -> arc half-angle (IMAGE)
+        self.flip = 0           # global swap of the two region colours
 
     # -- connection points -------------------------------------------
     def point_id(self, fi, local):
@@ -442,7 +502,114 @@ class Truchet:
         pair[1]."""
         p, n1 = self.local_point(fi, pair[0])
         q, n2 = self.local_point(fi, pair[1])
-        return arc_points(p, n1, q, n2, samples, curvature, style)
+        if fi in self.flex:
+            out = self._flexed(fi, pair, p, q, samples)
+            if out is not None:
+                return out
+        loc = arc_points(p, n1, q, n2, samples, curvature, style)
+        if (style == 'CIRCULAR' and self.exact_sphere
+                and self.cx.sphere_radius is not None
+                and self.frames[fi].kind == 'BILINEAR'):
+            X = self._sphere_arc(fi, pair, samples)
+            if X is not None:
+                out = self.frames[fi].unproject(X, loc)
+                out[0], out[-1] = p, q          # exact shared endpoints
+                return out
+        return loc
+
+    def _corner_of(self, fi, a, b):
+        """The corner between the edges of local points a and b, when
+        they are neighbouring edges (k = 1 corner arcs), else None."""
+        n = len(self.cx.faces[fi])
+        ea, eb = a // self.k, b // self.k
+        if (ea + 1) % n == eb:
+            return eb
+        if (eb + 1) % n == ea:
+            return ea
+        return None
+
+    def _flexed(self, fi, pair, p, q, samples):
+        """Bosch and Colley's flexed arc: the circle through the two
+        edge points whose centre lies on the corner's diagonal, bulging
+        away from the corner with half-angle self.flex[fi] (pi/4 is the
+        quarter circle of an unflexed square tile)."""
+        c = self._corner_of(fi, *pair)
+        if c is None:
+            return None
+        C = self.frames[fi].local[c]
+        al = self.flex[fi]
+        ch = q - p
+        L = np.linalg.norm(ch)
+        rho = L / (2 * sin(al))
+        mid = 0.5 * (p + q)
+        u = np.array([-ch[1], ch[0]]) / L
+        if u @ (C - mid) < 0:
+            u = -u                                  # towards the corner
+        ctr = mid + rho * cos(al) * u
+        a0 = atan2(p[1] - ctr[1], p[0] - ctr[0])
+        a1 = atan2(q[1] - ctr[1], q[0] - ctr[0])
+        da = (a1 - a0 + pi) % (2 * pi) - pi
+        m = ctr + rho * np.array([cos(a0 + da / 2), sin(a0 + da / 2)])
+        if (m - mid) @ u > 0:                       # must bulge outward
+            da -= np.sign(da) * 2 * pi
+        ang = a0 + da * np.linspace(0.0, 1.0, samples)
+        return ctr + rho * np.column_stack([np.cos(ang), np.sin(ang)])
+
+    def _edge_pole(self, fi, local):
+        """Unit normal of the great circle carrying a local point's
+        edge."""
+        f = self.cx.faces[fi]
+        i = local // self.k
+        a = self.cx.V[f[i]]
+        b = self.cx.V[f[(i + 1) % len(f)]]
+        n = np.cross(a, b)
+        L = np.linalg.norm(n)
+        return n / L if L > 1e-12 else None
+
+    def _sphere_arc(self, fi, pair, samples):
+        """Zucker's exact arc on a sphere (unit directions), or None.
+
+        The edges are great-circle arcs.  Their two great circles meet
+        at a pole c (the corner they share, for neighbouring edges), and
+        every great circle through c crosses every small circle about c
+        at right angles -- so the small circle about c through the two
+        connection points meets both edges exactly square.  That needs
+        the points equidistant from c; where the edges differ in length
+        the angular radius is blended between the two with zero slope at
+        both ends, which keeps the right angles exact."""
+        fr = self.frames[fi]
+        p, _ = self.local_point(fi, pair[0])
+        q, _ = self.local_point(fi, pair[1])
+        X1, X2 = fr._to3d(np.array([p, q]))
+        X1 = X1 / np.linalg.norm(X1)
+        X2 = X2 / np.linalg.norm(X2)
+        g1 = self._edge_pole(fi, pair[0])
+        g2 = self._edge_pole(fi, pair[1])
+        if g1 is None or g2 is None:
+            return None
+        c = np.cross(g1, g2)
+        L = np.linalg.norm(c)
+        if L < 1e-6:
+            return None               # same great circle
+        c /= L
+        if c @ (X1 + X2) < 0:
+            c = -c
+        e1 = X1 - (X1 @ c) * c
+        if np.linalg.norm(e1) < 1e-9:
+            return None
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(c, e1)
+        r1 = np.arccos(np.clip(X1 @ c, -1, 1))
+        r2 = np.arccos(np.clip(X2 @ c, -1, 1))
+        th2 = atan2(X2 @ e2, X2 @ e1)
+        t = np.linspace(0.0, 1.0, samples)
+        h = t * t * (3 - 2 * t)
+        th = th2 * t
+        rho = r1 + (r2 - r1) * h
+        X = (np.cos(rho)[:, None] * c
+             + np.sin(rho)[:, None] * (np.cos(th)[:, None] * e1
+                                        + np.sin(th)[:, None] * e2))
+        return X
 
     # -- assemblies ----------------------------------------------------
     def set_tile(self, fi, index):
@@ -456,7 +623,7 @@ class Truchet:
             self.tiles[fi] = opts[rng.randrange(len(opts))]
 
     def assemble(self, mode='RANDOM', seed=0, word_a='', word_b='',
-                 bias=0.5):
+                 bias=0.5, close=False, image=None, quiet=True):
         """Choose every face's tile.
 
         RANDOM   each face independently and uniformly (bias weights the
@@ -473,10 +640,24 @@ class Truchet:
                  the patch, left to right.
         ONE_LOOP random, then re-choose tiles to merge the loops into as
                  few as possible (one, usually) -- Reimann's single
-                 closed path."""
+                 closed path.
+        IMAGE    Bosch and Colley's flexible duotone mosaic of
+                 image(u, v) -> brightness in [0, 1] over the patch
+                 (u, v in [0, 1]); square faces, one point per edge.
+        TEXT     the letters of cx.letters (a text_complex), raised as
+                 one colour; background tiles random, or all turned to
+                 leave small discs if `quiet`.
+        close    on an open patch, first join the boundary points in
+                 pairs just outside it (close_border), so no strand is
+                 left open -- with ONE_LOOP, a single closed path."""
         rng = random.Random(seed)
         cx = self.cx
         F = len(cx.faces)
+        self.border = []
+        self.flex = {}
+        self.flip = 0
+        if close:
+            self.close_border()
         if mode == 'UNIFORM':
             for fi in range(F):
                 self.set_tile(fi, 0)
@@ -501,6 +682,10 @@ class Truchet:
                 opts = len(self.choices[len(cx.faces[fi])])
                 self.set_tile(fi, 0 if rng.random() < t else
                               1 + rng.randrange(max(opts - 1, 1)))
+        elif mode == 'IMAGE':
+            self._image(image or (lambda u, v: 0.5))
+        elif mode == 'TEXT':
+            self._text(rng, quiet)
         elif mode in ('RANDOM', 'ONE_LOOP'):
             for fi, f in enumerate(cx.faces):
                 opts = self.choices[len(f)]
@@ -512,6 +697,76 @@ class Truchet:
                 self.merge_loops(seed=seed)
         else:
             raise ValueError(f"unknown assembly {mode!r}")
+
+    def _square_faces(self, what):
+        if self.k != 1 or any(len(f) != 4 for f in self.cx.faces):
+            raise ValueError(f"{what} needs square tiles with one point "
+                             f"per edge (the Square tiling)")
+        if self.tileset != 'CORNERS':
+            raise ValueError(f"{what} needs the corner-arc tile set")
+
+    def _disc_tile(self, fi, corners):
+        """Index of the corner tile whose two arcs go round `corners`
+        (0 and 2, or 1 and 3)."""
+        return 1 if 0 in corners else 0
+
+    def _image(self, image):
+        """Bosch and Colley: brightness b becomes b' = 0.3 + 0.4 b.  The
+        corner discs of a face have a fixed colour (the checkerboard of
+        corner regions), so b' <= 0.5 takes the tile whose discs are
+        light (unflexed brightness pi/8 = 0.39), otherwise the one whose
+        discs are dark (0.61); then the arcs are flexed until the light
+        area is exactly b'."""
+        self._square_faces("The image arrangement")
+        ok, colour = self.two_colouring()
+        cx = self.cx
+        C = np.array([cx.V[f].mean(axis=0) for f in cx.faces])[:, :2]
+        lo, hi = C.min(axis=0), C.max(axis=0)
+        span = np.maximum(hi - lo, 1e-12)
+        for fi in range(len(cx.faces)):
+            u, v = (C[fi] - lo) / span
+            b = 0.3 + 0.4 * min(max(float(image(u, v)), 0.0), 1.0)
+            # corner c's region colour is colour ^ (c & 1); light = 1
+            light_odd = (colour[fi] ^ 1) == 1
+            want_light_discs = b <= 0.5
+            corners = (1, 3) if light_odd == want_light_discs else (0, 2)
+            self.set_tile(fi, self._disc_tile(fi, corners))
+            L = self.frames[fi].local
+            area = abs(_area(L))
+            disc = (b if want_light_discs else 1.0 - b) * area / 2
+            c0 = corners[0]
+            p = self.local_point(fi, (c0 - 1) % 4)[0]
+            q = self.local_point(fi, c0)[0]
+            self.flex[fi] = _flex_angle(L[c0], p, q, disc)
+
+    def _text(self, rng, quiet):
+        """Letters on the 45-degree lattice of even vertices: a cell
+        with both its even corners in a letter joins them (arcs round its
+        odd corners), a cell with just one separates them, and a cell
+        with none is background."""
+        self._square_faces("The text arrangement")
+        cx = self.cx
+        if getattr(cx, 'vgrid', None) is None:
+            raise ValueError("the text arrangement needs a text panel")
+        S = cx.letters
+        for fi, f in enumerate(cx.faces):
+            i, j = cx.vgrid[f[0]]
+            evens = (0, 2) if (i + j) % 2 == 0 else (1, 3)
+            odds = (1, 3) if evens == (0, 2) else (0, 2)
+            inside = sum(_lattice(cx.vgrid[f[c]]) in S for c in evens)
+            if inside == 2:
+                corners = odds                 # discs off: evens joined
+            elif inside == 1 or quiet:
+                corners = evens
+            else:
+                corners = evens if rng.random() < 0.5 else odds
+            self.set_tile(fi, self._disc_tile(fi, corners))
+        # the even vertices' regions -- the letters -- take colour 1
+        ok, colour = self.two_colouring()
+        f0 = cx.faces[0]
+        i, j = cx.vgrid[f0[0]]
+        ce = 0 if (i + j) % 2 == 0 else 1
+        self.flip = 1 ^ colour[0] ^ (ce & 1)
 
     def _face_parity(self):
         cx = self.cx
@@ -533,14 +788,117 @@ class Truchet:
 
     # -- strands -------------------------------------------------------
     def _graph(self):
-        """point id -> list of (face, pair as (from_local, to_local))."""
+        """point id -> list of (face, pair as (from_local, to_local)).
+        Border arcs appear as face -(i + 1) with pair (0, 1) or (1, 0)."""
         adj = {}
         for fi, mt in enumerate(self.tiles):
             for a, b in mt:
                 pa, pb = self.point_id(fi, a), self.point_id(fi, b)
                 adj.setdefault(pa, []).append((fi, (a, b), pb))
                 adj.setdefault(pb, []).append((fi, (b, a), pa))
+        for i, (fa, la, fb, lb) in enumerate(self.border):
+            pa, pb = self.point_id(fa, la), self.point_id(fb, lb)
+            adj.setdefault(pa, []).append((-(i + 1), (0, 1), pb))
+            adj.setdefault(pb, []).append((-(i + 1), (1, 0), pa))
         return adj
+
+    # -- closing the border of a patch ----------------------------------
+    def boundary_loops(self):
+        """The connection points on the patch boundary, as cyclic lists
+        of (face, local) in boundary order, one list per boundary
+        component."""
+        cx = self.cx
+        k = self.k
+        out_of = {}
+        for fi, f in enumerate(cx.faces):
+            n = len(f)
+            for i in range(n):
+                if len(cx.edge_faces[cx.edge_key(fi, i)]) == 1:
+                    out_of.setdefault(f[i], []).append((fi, i))
+        seen = set()
+        loops = []
+        for v0, lst in out_of.items():
+            for he in lst:
+                if he in seen:
+                    continue
+                pts = []
+                cur = he
+                while cur not in seen:
+                    seen.add(cur)
+                    fi, i = cur
+                    pts.extend((fi, i * k + s) for s in range(k))
+                    f = cx.faces[fi]
+                    nxt = [h for h in out_of.get(f[(i + 1) % len(f)], [])
+                           if h not in seen]
+                    if not nxt:
+                        break
+                    cur = nxt[0]
+                loops.append(pts)
+        return loops
+
+    def close_border(self):
+        """Join the boundary points of an open patch in pairs by arcs
+        just outside it, so that every strand closes up.
+
+        Walking round each boundary component, neighbouring points are
+        paired; arcs between neighbours never cross one another, so the
+        border is itself a valid non-crossing tile for the outside.  Of
+        the two ways to pair round a component, the one with more pairs
+        turning a corner of a single face is kept (those make round
+        corner loops rather than bumps along a straight side).  With
+        every strand closed, merge_loops can thread the field onto one
+        path."""
+        self.border = []
+        for pts in self.boundary_loops():
+            m = len(pts)
+            if m < 2:
+                continue
+            best = None
+            for off in (0, 1):
+                prs = [(pts[(off + 2 * j) % m], pts[(off + 2 * j + 1) % m])
+                       for j in range(m // 2)]
+                score = sum(a[0] == b[0] for a, b in prs)
+                if best is None or score > best[0]:
+                    best = (score, prs)
+            for (fa, la), (fb, lb) in best[1]:
+                self.border.append((fa, la, fb, lb))
+        return len(self.border)
+
+    def _border_points(self, i, samples, style, curvature):
+        """3-D samples and normals of border arc i, from its first
+        point to its second."""
+        fa, la, fb, lb = self.border[i]
+        ends = []
+        for fi, lo in ((fa, la), (fb, lb)):
+            fr = self.frames[fi]
+            p, n_in = self.local_point(fi, lo)
+            eps = 1e-4 * max(1.0, float(np.ptp(fr.local, axis=0).max()))
+            X0, X1 = fr.to3d(np.array([p, p + eps * n_in]))
+            d = X0 - X1
+            ends.append((X0, d / np.linalg.norm(d), fr.normal(p)[0]))
+        (A, da, N), (B, db, _n) = ends
+        e1 = da
+        e2 = np.cross(N, e1)
+        e2 /= np.linalg.norm(e2)
+
+        def to2(v):
+            return np.array([v @ e1, v @ e2])
+        loc = arc_points(np.zeros(2), to2(da), to2(B - A), to2(db),
+                         samples, curvature, style)
+        P = A + loc[:, 0:1] * e1 + loc[:, 1:2] * e2
+        return P, np.repeat(N[None, :], len(P), axis=0)
+
+    def step_points(self, fi, pair, samples=12, style='CIRCULAR',
+                    curvature=KAPPA):
+        """(3-D points, unit normals) along one strand step."""
+        if fi < 0:
+            P, N = self._border_points(-fi - 1, samples, style, curvature)
+            if tuple(pair) == (1, 0):
+                P, N = P[::-1], N[::-1]
+            return P, N
+        loc = self.curve(fi, pair, samples, style, curvature)
+        fr = self.frames[fi]
+        return fr.to3d(loc), fr.normal(loc)
 
     def strands(self):
         """The curves joined into strands: a list of (closed, steps),
@@ -594,10 +952,9 @@ class Truchet:
         normal."""
         pts = []
         for fi, (a, b) in steps:
-            loc = self.curve(fi, (a, b), samples, style, curvature)
-            P = self.frames[fi].to3d(loc)
+            P, N = self.step_points(fi, (a, b), samples, style, curvature)
             if lift:
-                P = P + lift * self.frames[fi].normal(loc)
+                P = P + lift * N
             if pts:
                 P = P[1:]
             pts.extend(P)
@@ -680,7 +1037,35 @@ class Truchet:
         return out
 
     # -- loop merging (one closed path) --------------------------------
-    def merge_loops(self, seed=0, max_rounds=50):
+    def merge_loops(self, seed=0, max_rounds=50, kicks=400,
+                    time_limit=3.0):
+        """Greedy merging (_merge_pass), then -- if more than one loop
+        is left -- iterated local search: re-choose a few random faces
+        (which may split loops), merge greedily again, and keep the
+        result whenever it has no more loops than the best so far.
+        Returns the loop count."""
+        import time
+        rng = random.Random(seed * 7919 + 17)
+        best = self._merge_pass(seed, max_rounds)
+        best_tiles = list(self.tiles)
+        t_end = time.time() + time_limit
+        F = len(self.cx.faces)
+        for it in range(kicks):
+            if best <= 1 or time.time() > t_end:
+                break
+            for _ in range(1 + rng.randrange(3)):
+                fi = rng.randrange(F)
+                opts = self.choices[len(self.cx.faces[fi])]
+                self.tiles[fi] = opts[rng.randrange(len(opts))]
+            n = self._merge_pass(seed + it + 1, max_rounds)
+            if n <= best:
+                best, best_tiles = n, list(self.tiles)
+            else:
+                self.tiles = list(best_tiles)
+        self.tiles = best_tiles
+        return best
+
+    def _merge_pass(self, seed=0, max_rounds=50):
         """Re-choose tiles to join closed loops together (Reimann's
         single closed path).  A switch that re-pairs just four endpoints
         -- two curves out, two in -- joins the two strands through them
@@ -708,20 +1093,25 @@ class Truchet:
             rng.shuffle(order)
             for fi in order:
                 cur = set(self.tiles[fi])
-                for alt in self.choices[len(self.cx.faces[fi])]:
+                opts = self.choices[len(self.cx.faces[fi])]
+                if len(opts) > 64:          # huge faces: sample a few
+                    opts = rng.sample(opts, 64)
+                for alt in opts:
                     out = cur - set(alt)
-                    if len(out) != 2:
+                    if len(out) < 2:
                         continue
-                    p, q = out
-                    ra = find(arc_of[(fi, p)])
-                    rb = find(arc_of[(fi, q)])
-                    if ra == rb or not (closed[ra] or closed[rb]):
+                    roots = [find(arc_of[(fi, pr)]) for pr in out]
+                    if len(set(roots)) != len(roots):
+                        continue          # two arcs of one strand
+                    if not _joins_all(out, set(alt) - cur,
+                                      [closed[r] for r in roots]):
                         continue
-                    sid = arc_of[(fi, p)]
+                    sid = roots[0]
                     for pr in alt:
                         arc_of[(fi, pr)] = sid
-                    parent[rb] = ra
-                    closed[ra] = closed[ra] and closed[rb]
+                    for r in roots[1:]:
+                        parent[r] = sid
+                    closed[sid] = all(closed[r] for r in roots)
                     self.tiles[fi] = alt
                     changed = True
                     break
@@ -732,6 +1122,225 @@ class Truchet:
     def _loop_score(self):
         st = self.strands()
         return sum(1 for c, _ in st if c)
+
+
+def _flex_angle(C, p, q, area):
+    """Half-angle of the arc from p to q (centre on the corner C's side
+    of the chord, bulging away from C) that cuts off `area` around C.
+    The area is the triangle C p q plus a circular segment, which grows
+    monotonically with the half-angle; clamped to (0, pi/2]."""
+    tri = abs(_area(np.array([C, p, q])))
+    chord = float(np.linalg.norm(q - p))
+    seg = area - tri
+
+    def segment(a):
+        r = chord / (2 * sin(a))
+        return r * r * (a - sin(a) * cos(a))
+    if seg <= segment(1e-3):
+        return 1e-3
+    if seg >= segment(pi / 2):
+        return pi / 2
+    lo, hi = 1e-3, pi / 2
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if segment(mid) < seg:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def _lattice(ij):
+    """(a, b) on the 45-degree lattice of an even vertex (i, j)."""
+    i, j = ij
+    return ((i + j) // 2, (j - i) // 2)
+
+
+# A 5 x 7 pixel font (this module's own), seven rows top to bottom.
+_FONT = {
+    'A': ('.###.', '#...#', '#...#', '#####',
+          '#...#', '#...#', '#...#'),
+    'B': ('####.', '#...#', '#...#', '####.',
+          '#...#', '#...#', '####.'),
+    'C': ('.###.', '#...#', '#....', '#....',
+          '#....', '#...#', '.###.'),
+    'D': ('####.', '#...#', '#...#', '#...#',
+          '#...#', '#...#', '####.'),
+    'E': ('#####', '#....', '#....', '####.',
+          '#....', '#....', '#####'),
+    'F': ('#####', '#....', '#....', '####.',
+          '#....', '#....', '#....'),
+    'G': ('.###.', '#...#', '#....', '#.###',
+          '#...#', '#...#', '.####'),
+    'H': ('#...#', '#...#', '#...#', '#####',
+          '#...#', '#...#', '#...#'),
+    'I': ('#####', '..#..', '..#..', '..#..',
+          '..#..', '..#..', '#####'),
+    'J': ('..###', '...#.', '...#.', '...#.',
+          '...#.', '#..#.', '.##..'),
+    'K': ('#...#', '#..#.', '#.#..', '##...',
+          '#.#..', '#..#.', '#...#'),
+    'L': ('#....', '#....', '#....', '#....',
+          '#....', '#....', '#####'),
+    'M': ('#...#', '##.##', '#.#.#', '#.#.#',
+          '#...#', '#...#', '#...#'),
+    'N': ('#...#', '##..#', '#.#.#', '#..##',
+          '#...#', '#...#', '#...#'),
+    'O': ('.###.', '#...#', '#...#', '#...#',
+          '#...#', '#...#', '.###.'),
+    'P': ('####.', '#...#', '#...#', '####.',
+          '#....', '#....', '#....'),
+    'Q': ('.###.', '#...#', '#...#', '#...#',
+          '#.#.#', '#..#.', '.##.#'),
+    'R': ('####.', '#...#', '#...#', '####.',
+          '#.#..', '#..#.', '#...#'),
+    'S': ('.####', '#....', '#....', '.###.',
+          '....#', '....#', '####.'),
+    'T': ('#####', '..#..', '..#..', '..#..',
+          '..#..', '..#..', '..#..'),
+    'U': ('#...#', '#...#', '#...#', '#...#',
+          '#...#', '#...#', '.###.'),
+    'V': ('#...#', '#...#', '#...#', '#...#',
+          '#...#', '.#.#.', '..#..'),
+    'W': ('#...#', '#...#', '#...#', '#.#.#',
+          '#.#.#', '#.#.#', '.#.#.'),
+    'X': ('#...#', '#...#', '.#.#.', '..#..',
+          '.#.#.', '#...#', '#...#'),
+    'Y': ('#...#', '#...#', '.#.#.', '..#..',
+          '..#..', '..#..', '..#..'),
+    'Z': ('#####', '....#', '...#.', '..#..',
+          '.#...', '#....', '#####'),
+    '0': ('.###.', '#...#', '#..##', '#.#.#',
+          '##..#', '#...#', '.###.'),
+    '1': ('..#..', '.##..', '..#..', '..#..',
+          '..#..', '..#..', '.###.'),
+    '2': ('.###.', '#...#', '....#', '...#.',
+          '..#..', '.#...', '#####'),
+    '3': ('#####', '...#.', '..#..', '...#.',
+          '....#', '#...#', '.###.'),
+    '4': ('...#.', '..##.', '.#.#.', '#..#.',
+          '#####', '...#.', '...#.'),
+    '5': ('#####', '#....', '####.', '....#',
+          '....#', '#...#', '.###.'),
+    '6': ('..##.', '.#...', '#....', '####.',
+          '#...#', '#...#', '.###.'),
+    '7': ('#####', '....#', '...#.', '..#..',
+          '.#...', '.#...', '.#...'),
+    '8': ('.###.', '#...#', '#...#', '.###.',
+          '#...#', '#...#', '.###.'),
+    '9': ('.###.', '#...#', '#...#', '.####',
+          '....#', '...#.', '.##..'),
+    ' ': ('.....', '.....', '.....', '.....',
+          '.....', '.....', '.....'),
+    '.': ('.....', '.....', '.....', '.....',
+          '.....', '.##..', '.##..'),
+    ',': ('.....', '.....', '.....', '.....',
+          '.##..', '.##..', '.#...'),
+    '!': ('..#..', '..#..', '..#..', '..#..',
+          '.....', '..#..', '.....'),
+    '?': ('.###.', '#...#', '....#', '...#.',
+          '..#..', '.....', '..#..'),
+    '-': ('.....', '.....', '.....', '#####',
+          '.....', '.....', '.....'),
+    '+': ('.....', '..#..', '..#..', '#####',
+          '..#..', '..#..', '.....'),
+    '=': ('.....', '.....', '#####', '.....',
+          '#####', '.....', '.....'),
+    "'": ('..#..', '..#..', '.#...', '.....',
+          '.....', '.....', '.....'),
+    '&': ('.##..', '#..#.', '#.#..', '.#...',
+          '#.#.#', '#..#.', '.##.#'),
+}
+
+
+def glyph_pixels(text):
+    """Pixels (a, b) of a line of text in the 5 x 7 font, b up; letters
+    advance 6 columns.  Unknown characters draw as blanks."""
+    S = set()
+    for n, ch in enumerate(text.upper()):
+        g = _FONT.get(ch)
+        if g is None:
+            continue
+        for r in range(7):
+            for c in range(5):
+                if g[r][c] == '#':
+                    S.add((n * 6 + c, 6 - r))
+    return S
+
+
+def thicken(S):
+    """Make diagonal pixel steps 4-connected (a cell can join only
+    lattice neighbours, so a diagonal step would break the letter)."""
+    S = set(S)
+    for a, b in list(S):
+        for da, db in ((1, 1), (1, -1)):
+            if (a + da, b + db) in S and (a + da, b) not in S and \
+                    (a, b + db) not in S:
+                S.add((a + da, b) if db > 0 else (a, b + db))
+    return S
+
+
+def text_complex(text, margin=2, span=2.0):
+    """A square grid turned 45 degrees and trimmed to a rectangle round
+    a line of text, with the text's pixels on its even vertices.  Returns
+    a Complex carrying .vgrid (integer (i, j) per vertex) and .letters
+    (the set of lattice pixels)."""
+    S = thicken(glyph_pixels(text))
+    if not S:
+        S = {(0, 0)}
+        letters = set()
+    else:
+        letters = S
+    A = [a for a, _ in S]
+    B = [b for _, b in S]
+    a0, a1 = min(A) - margin, max(A) + margin
+    b0, b1 = min(B) - margin, max(B) + margin
+    cells = []
+    for i in range(a0 - b1 - 2, a1 - b0 + 3):
+        for j in range(a0 + b0 - 2, a1 + b1 + 3):
+            ca, cb = (i + j + 1) / 2, (j - i) / 2
+            if a0 - 0.5 <= ca <= a1 + 0.5 and b0 - 0.5 <= cb <= b1 + 0.5:
+                cells.append((i, j))
+    index, verts, vgrid, faces, addr = {}, [], [], [], []
+    for i, j in cells:
+        f = []
+        for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+            key = (i + di, j + dj)
+            if key not in index:
+                index[key] = len(verts)
+                vgrid.append(key)
+                verts.append(((key[0] + key[1]) / 2, (key[1] - key[0]) / 2))
+            f.append(index[key])
+        faces.append(f)
+    V = np.array(verts, float)
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    V = (V - 0.5 * (lo + hi)) * (span / max(hi - lo))
+    cx = Complex(V, faces, 'PLANE')
+    cx.vgrid = vgrid
+    cx.letters = letters
+    return cx
+
+
+def _joins_all(out, new, closed):
+    """Whether new curves, with the outside routes of the removed ones
+    (endpoints of a closed strand's curve joined, an open strand's left
+    hanging), link every endpoint into one component."""
+    ends = sorted({e for pr in out for e in pr})
+    par = {e: e for e in ends}
+
+    def find(x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+    comps = len(ends)
+    links = [pr for pr, c in zip(out, closed) if c] + list(new)
+    for a, b in links:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            par[ra] = rb
+            comps -= 1
+    return comps == 1
 
 
 def _binned(cx):
@@ -939,8 +1548,11 @@ def cube_sphere(g, radius=1.0, spherify=True):
     V = np.array(verts)
     if spherify:
         V = V / np.linalg.norm(V, axis=1, keepdims=True)
-    return Complex(V * radius, faces, 'BILINEAR',
-                   project=sphere_projection(radius) if spherify else None)
+    cx = Complex(V * radius, faces, 'BILINEAR',
+                 project=sphere_projection(radius) if spherify else None)
+    if spherify:
+        cx.sphere_radius = radius
+    return cx
 
 
 def sphere_projection(radius):
@@ -1226,10 +1838,72 @@ def _selftest():
     d = float(np.mean(dens))
     if not 0.085 < d < 0.115:
         raise AssertionError(f"loop density {d:.4f}, expected ~0.098")
+    # Zucker: on the sphere the arcs cross the great-circle edges square
+    T = Truchet(cube_sphere(5), 1, 'CORNERS')
+    T.randomize(3)
+    worst = 0.0
+    for fi, mt in enumerate(T.tiles):
+        for pr in mt:
+            X = T.frames[fi].to3d(T.curve(fi, pr, 801))
+            for end, nb, lo in ((0, 1, pr[0]), (-1, -2, pr[1])):
+                tan = X[nb] - X[end]
+                tan /= np.linalg.norm(tan)
+                edge = np.cross(T._edge_pole(fi, lo), X[end])
+                worst = max(worst, abs(tan @ edge))
+    if worst > 2e-3:
+        raise AssertionError(f"sphere arcs meet edges at cos {worst:.4f}")
+    T.regions(8)
+    # a closed border makes every strand a loop, and the square panel
+    # threads onto one
+    for g in (4, 7):
+        T = Truchet(square_grid(g, g), 1, 'CORNERS')
+        T.assemble('ONE_LOOP', seed=g, close=True)
+        st = T.strands()
+        if any(not c for c, _ in st) or len(st) != 1:
+            raise AssertionError(f"{g} x {g} panel: {len(st)} strands "
+                                 f"after closing the border")
+        for _c, steps in st:
+            T.polyline(steps, samples=5)
+    # hexagon corner tiles swap all three arcs at once
+    if not _joins_all([(0, 1), (2, 3), (4, 5)], [(1, 2), (3, 4), (5, 0)],
+                      [True, True, True]):
+        raise AssertionError("three loops through a hexagon should join")
+    if _joins_all([(0, 1), (2, 3)], [(1, 2), (3, 0)], [False, False]):
+        raise AssertionError("two open paths must not be joined")
+    # Bosch and Colley: flexed tiles hit the brightness exactly
+    T = Truchet(square_grid(6, 6), 1, 'CORNERS')
+    T.assemble('IMAGE', image=lambda u, v: u * v)
+    ok, colour = T.two_colouring()
+    light = np.zeros(36)
+    total = np.zeros(36)
+    for fi, bit, poly in T.regions(240):
+        a = abs(_area(poly))
+        total[fi] += a
+        if colour[fi] ^ bit ^ T.flip:
+            light[fi] += a
+    C = np.array([T.cx.V[f].mean(axis=0) for f in T.cx.faces])[:, :2]
+    uv = (C - C.min(axis=0)) / np.ptp(C, axis=0)
+    want = 0.3 + 0.4 * uv[:, 0] * uv[:, 1]
+    if np.abs(light / total - want).max() > 1e-3:
+        raise AssertionError("flexed brightness misses its target")
+    # text: every letter pixel lies in a region of the raised colour, and
+    # two pixels share a region iff they are joined within the letter
+    cx = text_complex("A")
+    T = Truchet(cx, 1, 'CORNERS')
+    T.assemble('TEXT')
+    ok, colour = T.two_colouring()
+    if not ok:
+        raise AssertionError("text panel must 2-colour")
+    for fi, f in enumerate(cx.faces):
+        for c in range(4):
+            if _lattice(cx.vgrid[f[c]]) in cx.letters and                     (cx.vgrid[f[c]][0] + cx.vgrid[f[c]][1]) % 2 == 0:
+                if colour[fi] ^ (c & 1) ^ T.flip != 1:
+                    raise AssertionError("letter pixel not raised")
     print(f"truchet: Catalan counts, parity rule, right-angle joins, "
           f"Theorem A on 36 tori, cube census {hist} -> {rot} / {full}, "
           f"conformal torus, loops merged {before} -> {after}, density "
-          f"{d:.4f} ({time.time() - t0:.1f} s)")
+          f"{d:.4f}, Zucker sphere arcs (cos {worst:.1e}), closed "
+          f"borders, flexed brightness, text ({time.time() - t0:.1f} s)")
     print("RESULT: OK")
 
 
