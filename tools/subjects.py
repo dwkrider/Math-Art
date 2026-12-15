@@ -27,6 +27,8 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 PARAMS = {
     # fewer, larger regions so the crosses read at icon size
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
+    # the two-colour field under its strands reads better than bare tubes
+    "mesh.truchet_add": dict(size=6, output='BOTH', relief=0.25),
     # three levels: the three similar pieces still read at icon size
     "mesh.rectangle_dissection_add": dict(depth=3, relief=0.2),
     # The hero is a relief panel (built by SETUP) cut into stacked
@@ -439,6 +441,7 @@ PLAN_VIEW = {
     "mesh.spidron_rosette_add",
     "mesh.fractal_reptile_add", "mesh.islamic_pattern_add",
     "mesh.celtic_knot_2d_add", "mesh.hitomezashi_add",
+    "mesh.truchet_add", "mesh.polyform_add",
     "mesh.knot_carpet_add", "mesh.hyperbolic_tiling_add",
     # circle packings, conformal tilings and limit sets are all drawn
     # in the plane; at three-quarters they foreshorten into ellipses

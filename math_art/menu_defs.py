@@ -277,6 +277,8 @@ PATTERNS = Menu(
         _e("mesh.islamic_pattern_add", 'SOLO_ON'),
         _e("mesh.celtic_knot_2d_add", 'MOD_LATTICE'),
         _e("mesh.hitomezashi_add", 'MESH_GRID'),
+        _e("mesh.truchet_add", 'MESH_GRID'),
+        _e("mesh.polyform_add", 'MESH_PLANE'),
         _e("mesh.over_under_screen_add", 'MESH_GRID'),
         _e("mesh.knot_carpet_add", 'MESH_CIRCLE'),
         SEP,
