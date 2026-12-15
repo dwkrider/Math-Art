@@ -2444,7 +2444,44 @@ def fe_pinned_patch(source, m=96, rings=14, iters=300):
     return V, [tuple(f) for f in quads], [np.array(V[a:b]) for a, b in rims]
 
 
-def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120):
+def _frame_slide(econ, planes, arc_of, corners, corner_planes, fe):
+    """The boundary conditions `frame` hands Evolver for its final
+    `hessian`, as `minimize_area_sliding` entries.
+
+    An arc under ONE constraint plane is free in it; an arc under two is
+    a straight edge on their common line, and every datafile here also
+    `fix`es those, vertices included.  A corner between two free arcs
+    slides on both planes -- along their line -- as Evolver's vertex with
+    two constraints does; a corner touching a fixed edge is fixed."""
+    nplanes = {}
+    for eid, cons in econ.items():
+        nplanes[eid] = sum(1 for n in cons if n in planes)
+    corner_rows = set(corners.values())
+    slide = []
+    for eid, cons in sorted(econ.items()):
+        pls = [planes[n] for n in cons if n in planes]
+        if len(pls) != 1:
+            continue
+        rows = np.array([r for r in np.nonzero(arc_of == eid)[0]
+                         if r not in corner_rows], dtype=np.int64)
+        if len(rows):
+            slide.append((rows, pls[0][0], pls[0][1]))
+    for vids, eids in fe.boundary_chains():
+        ne = len(eids)
+        for k, vid in enumerate(vids):
+            row = corners.get(vid)
+            if row is None or row not in corner_planes:
+                continue
+            adj = (eids[k % ne], eids[(k - 1) % ne])
+            if any(nplanes.get(e, 0) != 1 for e in adj):
+                continue
+            for vec, off in corner_planes[row]:
+                slide.append((np.array([row]), vec, off))
+    return slide
+
+
+def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
+                     slide_frame=False, slide_iters=1500):
     """Rebuild an ADJOINT datafile's cell the way the datafile does it.
 
     Roughly half of Brakke's periodic collection is written as an
@@ -2762,6 +2799,13 @@ def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120):
                 W[row] = W[row] + N.T @ lam
         W = np.asarray(minimize_area(W.copy(), T, fixed,
                                      outer_iters=relax_iters), dtype=float)
+        if slide_frame:
+            slide = _frame_slide(econ, planes, arc_of, corners,
+                                 corner_planes, fe)
+            if slide:
+                W = np.asarray(minimize_area_sliding(
+                    W.copy(), T, fixed, slide, outer_iters=slide_iters),
+                    dtype=float)
     lets = dict(zip(fe.gen_names, fe.generators_with(env)))
     loops = [np.array(W[a:b], dtype=float) for a, b in rims]
     env = dict(env)

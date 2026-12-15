@@ -504,6 +504,40 @@ def slug_for(title):
     return '-'.join(p for p in re.split(r'[^a-z0-9]+', s) if p)
 
 
+def adjoint_variants(fe, truth, m, rings, iters):
+    """The datafile's framed adjoint, solved two ways, best first.
+
+    After `frame`, Evolver's own `gogo` runs `hessian` with every arc on
+    its constraint plane -- free to slide in it, corners on the line two
+    planes share, only the `fix`ed straight edges held -- and a baked
+    loop that skips that step keeps whatever error the discrete
+    conjugate had, worst at the cusps Brakke refines around and a
+    uniform grid does not.  That error is what opened slits through
+    Schoen's batwing and left cones at the axis images of the mantas,
+    triplanes and the pseudo-batwing.  So the slid patch is baked too.
+
+    It is not always the better one: Hexplane 5 is already 1.001 x
+    Evolver's area pinned and slides to 0.957, past the surface.  So
+    both are kept and ordered by distance from Evolver's own area; with
+    no Evolver figure, the slid one (what the datafile does) first.
+    Callers try them in order and ship the first that passes every gate.
+    """
+    out = []
+    for slide in (True, False):
+        got = pl.fe_adjoint_patch(fe, m=m, rings=rings, iters=iters,
+                                  slide_frame=slide)
+        if got is None:
+            continue
+        V, quads = got[0], got[1]
+        T = np.asarray(pl._quads_to_tris(quads))
+        area = float(pl.mesh_area(np.asarray(V), T))
+        key = (abs(area / truth['area'] - 1.0) if truth
+               else (0.0 if slide else 1.0))
+        out.append((key, slide, got))
+    out.sort(key=lambda t: t[0])
+    return [(slide, got) for _k, slide, got in out]
+
+
 def harvest_adjoint(m=96, rings=16, iters=400):
     """Run every adjoint datafile and keep the cells that check out."""
     out, held = {}, []
@@ -514,131 +548,139 @@ def harvest_adjoint(m=96, rings=16, iters=400):
             print("  %-19s datafile absent, skipped" % fn)
             continue
         fe = fedata.read(path)
-        got = pl.fe_adjoint_patch(fe, m=m, rings=rings, iters=iters)
-        if got is None:
+        variants = adjoint_variants(fe, EVOLVER_ADJOINT.get(fn),
+                                    m, rings, iters)
+        if not variants:
             held.append((fn, "no patch"))
             continue
-        V, quads, lets, env, loops = got
-        resid = float(env.get('_plane_residual', 1.0))
-        T = np.asarray(pl._quads_to_tris(quads))
-        area = float(pl.mesh_area(np.asarray(V), T))
-        truth = EVOLVER_ADJOINT.get(fn)
-        if truth is not None:
-            ratio = area / truth['area']
-            why = "area %.3f x Evolver" % ratio
-            ok = abs(ratio - 1.0) <= AREA_TOL
-        else:
-            ratio, why = None, "residual %.1e (Evolver did not finish)" % resid
-            ok = resid <= RESID_TOL
-        if fn in ACCEPTED and not (ok and resid <= RESID_TOL):
-            # Shipped on review against Brakke's own figure, not on the
-            # measurement.  The numeric gate answers "does this match
-            # Evolver", and for these it does not; the eye answered the
-            # prior question -- "is this the right surface" -- and said
-            # yes.  Recorded per file rather than as a wider AREA_TOL,
-            # because a looser threshold would also readmit the
-            # disphenoids that converge to the wrong surface entirely.
-            note = "%s; accepted on review: %s" % (why, ACCEPTED[fn])
-            print("  %-19s ACCEPTED: %s" % (fn, note))
-            # Waive the gate, but do NOT touch `resid`: clamping it to
-            # the tolerance wrote the tolerance itself into the record,
-            # so the database reported triplane 0's boundary error as
-            # 0.15 when it is 0.28.  A waived row has to keep its real
-            # measurement -- that number is the reason the waiver exists,
-            # and overwriting it hides what was waived.
-            ok, accepted = True, True
-        else:
-            accepted = False
-        if not ok:
-            held.append((fn, why))
-            continue
-        if resid > RESID_TOL and not accepted:
-            held.append((fn, "residual %.1e" % resid))
-            continue
-        # SEARCH for a cell that also survives the runtime path, rather
-        # than taking the first that assembles here and then rejecting
-        # it.  A (word, tolerance) pair can weld perfectly at this
-        # resolution and come apart when the extension re-spans the
-        # recorded boundary at a coarser one, and when that happens the
-        # remaining rungs of the ladder are still worth trying --
-        # disphenoid 67 was held on exactly that, having found a looser
-        # weld that closed the bake's mesh but not the runtime's, while
-        # a tighter rung further down the list would have served both.
-        rt_loops = [[[float(c) for c in p] for p in lp] for lp in loops]
-        pick = fallback = None
-        for name in pl.fe_word_order(fe.words):
-            word = fe.words[name]
-            if any(ch not in lets for ch in word):
+        last = "no patch"
+        for slide, got in variants:
+            V, quads, lets, env, loops = got
+            resid = float(env.get('_plane_residual', 1.0))
+            T = np.asarray(pl._quads_to_tris(quads))
+            area = float(pl.mesh_area(np.asarray(V), T))
+            truth = EVOLVER_ADJOINT.get(fn)
+            if truth is not None:
+                ratio = area / truth['area']
+                why = "area %.3f x Evolver" % ratio
+                ok = abs(ratio - 1.0) <= AREA_TOL
+            else:
+                ratio, why = None, "residual %.1e (Evolver did not finish)" % resid
+                ok = resid <= RESID_TOL
+            if fn in ACCEPTED and not (ok and resid <= RESID_TOL):
+                # Shipped on review against Brakke's own figure, not on the
+                # measurement.  The numeric gate answers "does this match
+                # Evolver", and for these it does not; the eye answered the
+                # prior question -- "is this the right surface" -- and said
+                # yes.  Recorded per file rather than as a wider AREA_TOL,
+                # because a looser threshold would also readmit the
+                # disphenoids that converge to the wrong surface entirely.
+                note = "%s; accepted on review: %s" % (why, ACCEPTED[fn])
+                print("  %-19s ACCEPTED: %s" % (fn, note))
+                # Waive the gate, but do NOT touch `resid`: clamping it to
+                # the tolerance wrote the tolerance itself into the record,
+                # so the database reported triplane 0's boundary error as
+                # 0.15 when it is 0.28.  A waived row has to keep its real
+                # measurement -- that number is the reason the waiver exists,
+                # and overwriting it hides what was waived.
+                ok, accepted = True, True
+            else:
+                accepted = False
+            if not ok:
+                last = why
                 continue
-            mats = pl.eval_transform_expr(lets, word)
-            if not (1 < len(mats) <= 256):
+            if resid > RESID_TOL and not accepted:
+                last = "residual %.1e" % resid
                 continue
-            for tol in pl.FE_WELD_LADDER:
-                W, wf = pl.assemble_orbit(V, quads, mats, tol)
-                if not pl.fe_orbit_ok(W, wf):
+            # SEARCH for a cell that also survives the runtime path, rather
+            # than taking the first that assembles here and then rejecting
+            # it.  A (word, tolerance) pair can weld perfectly at this
+            # resolution and come apart when the extension re-spans the
+            # recorded boundary at a coarser one, and when that happens the
+            # remaining rungs of the ladder are still worth trying --
+            # disphenoid 67 was held on exactly that, having found a looser
+            # weld that closed the bake's mesh but not the runtime's, while
+            # a tighter rung further down the list would have served both.
+            rt_loops = [[[float(c) for c in p] for p in lp] for lp in loops]
+            pick = fallback = None
+            for name in pl.fe_word_order(fe.words):
+                word = fe.words[name]
+                if any(ch not in lets for ch in word):
                     continue
-                cand = (name, word, len(mats), tol)
-                if fallback is None:
-                    fallback = cand
-                if runtime_ok(rt_loops, lets, word, tol):
-                    pick = cand
+                mats = pl.eval_transform_expr(lets, word)
+                if not (1 < len(mats) <= 256):
+                    continue
+                for tol in pl.FE_WELD_LADDER:
+                    W, wf = pl.assemble_orbit(V, quads, mats, tol)
+                    if not pl.fe_orbit_ok(W, wf):
+                        continue
+                    cand = (name, word, len(mats), tol)
+                    if fallback is None:
+                        fallback = cand
+                    if runtime_ok(rt_loops, lets, word, tol):
+                        pick = cand
+                        break
+                if pick:
                     break
-            if pick:
-                break
-        if pick is None:
-            held.append((fn, "no word assembles" if fallback is None else
-                         "assembles here but not from its recorded boundary "
-                         "-- the shipped path refuses it"))
-            continue
-        # No runtime check here: the search above only returns a pick
-        # that already passed one, so a second call would re-run the
-        # whole re-span to re-derive an answer it has.
-        name, word, ncopy, tol = pick
-        # Two names, because they answer two questions.  `key` is the
-        # generator row this cell becomes -- in the house style of the
-        # rows beside it (`SS`, `H2R`, `TR`), not a slug.  `record_slug`
-        # is the database record it belongs to, which for a surface the
-        # database already knows is that record, and for a new one is
-        # whatever `surfdb_build` will derive from the row.
-        key = row_key or slug
-        record = slug or ('%s-exact' % row_key.lower().replace('_', '-'))
-        out[key] = {
-            'source': fn,
-            'title': title,
-            'record_slug': record,
-            'route': 'adjoint',
-            # Whether this cell should also become a GENERATOR row.
-            #
-            # This used to read `slug is None` -- "it already has a
-            # record, so something must already draw it".  That does not
-            # follow, and it hid twenty-odd surfaces: a record can exist
-            # carrying nothing but a nodal polynomial, with no row in the
-            # Add menu at all.  Disphenoids 31/55/67, both mantas and
-            # Neovius N14/N26/N38 all shipped in the database and were
-            # unreachable from the UI, which is not shipping.
-            #
-            # So a cell becomes a row unless the surface is KNOWN to have
-            # one already, listed below and checkable against the menu.
-            'new_row': record not in ALREADY_DRAWN,
-            'command': name,
-            'word': word,
-            'copies': ncopy,
-            'weld_tol': tol,
-            'plane_residual': round(resid, 6),
-            'patch_area': round(area, 6),
-            'evolver_area': (round(truth['area'], 6) if truth else None),
-            'loops': [[[float(c) for c in p] for p in lp] for lp in loops],
-            # ALL the datafile's letters, not just the word's.  The
-            # word letters rebuild the cell; the full set is what
-            # carries the LATTICE -- p3a's cube word uses only its
-            # three point mirrors, and the two affine C2 axes that
-            # generate its translations are elsewhere in the alphabet.
-            # fe_cell_tile_group needs those to tile the cell at all.
-            'generators': {c: [float(x) for x in np.ravel(lets[c])]
-                           for c in sorted(lets)},
-        }
-        print("  %-19s -> %-32s %s=%r %3d copies  %s"
-              % (fn, key, name, word, ncopy, why))
+            if pick is None:
+                last = (("no word assembles" if fallback is None else
+                             "assembles here but not from its recorded boundary "
+                             "-- the shipped path refuses it"))
+                continue
+            # No runtime check here: the search above only returns a pick
+            # that already passed one, so a second call would re-run the
+            # whole re-span to re-derive an answer it has.
+            name, word, ncopy, tol = pick
+            # Two names, because they answer two questions.  `key` is the
+            # generator row this cell becomes -- in the house style of the
+            # rows beside it (`SS`, `H2R`, `TR`), not a slug.  `record_slug`
+            # is the database record it belongs to, which for a surface the
+            # database already knows is that record, and for a new one is
+            # whatever `surfdb_build` will derive from the row.
+            key = row_key or slug
+            record = slug or ('%s-exact' % row_key.lower().replace('_', '-'))
+            out[key] = {
+                'source': fn,
+                'title': title,
+                'record_slug': record,
+                'route': 'adjoint',
+                'frame_boundary': 'slide' if slide else 'pinned',
+                # Whether this cell should also become a GENERATOR row.
+                #
+                # This used to read `slug is None` -- "it already has a
+                # record, so something must already draw it".  That does not
+                # follow, and it hid twenty-odd surfaces: a record can exist
+                # carrying nothing but a nodal polynomial, with no row in the
+                # Add menu at all.  Disphenoids 31/55/67, both mantas and
+                # Neovius N14/N26/N38 all shipped in the database and were
+                # unreachable from the UI, which is not shipping.
+                #
+                # So a cell becomes a row unless the surface is KNOWN to have
+                # one already, listed below and checkable against the menu.
+                'new_row': record not in ALREADY_DRAWN,
+                'command': name,
+                'word': word,
+                'copies': ncopy,
+                'weld_tol': tol,
+                'plane_residual': round(resid, 6),
+                'patch_area': round(area, 6),
+                'evolver_area': (round(truth['area'], 6) if truth else None),
+                'loops': [[[float(c) for c in p] for p in lp] for lp in loops],
+                # ALL the datafile's letters, not just the word's.  The
+                # word letters rebuild the cell; the full set is what
+                # carries the LATTICE -- p3a's cube word uses only its
+                # three point mirrors, and the two affine C2 axes that
+                # generate its translations are elsewhere in the alphabet.
+                # fe_cell_tile_group needs those to tile the cell at all.
+                'generators': {c: [float(x) for x in np.ravel(lets[c])]
+                               for c in sorted(lets)},
+            }
+            print("  %-19s -> %-32s %s=%r %3d copies  %s  [%s]"
+                  % (fn, key, name, word, ncopy, why,
+                     'slid' if slide else 'pinned'))
+            break
+        else:
+            held.append((fn, last))
     for fn, why in held:
         print("  %-19s HELD: %s" % (fn, why))
         HELD_SOURCES.append(fn)
@@ -1143,73 +1185,78 @@ def harvest_starfish(m=96, rings=16, iters=400):
             print("  %-19s cannot write datafile: %s" % (fn, e))
             continue
         fe = fedata.read(path)
-        got = pl.fe_adjoint_patch(fe, m=m, rings=rings, iters=iters)
-        if got is None:
+        variants = adjoint_variants(fe, spec.get('evolver'), m, rings, iters)
+        if not variants:
             print("  %-19s HELD: no patch" % fn)
             continue
-        V, quads, lets, env, loops = got
-        resid = float(env.get('_plane_residual', 1.0))
-        T = np.asarray(pl._quads_to_tris(quads))
-        area = float(pl.mesh_area(np.asarray(V), T))
-        truth = spec.get('evolver')
-        ratio = area / truth['area'] if truth else None
-        ok = resid <= RESID_TOL and (
-            ratio is None or abs(ratio - 1.0) <= AREA_TOL)
-        why = ('area %.3f x Evolver, residual %.1e' % (ratio, resid)
-               if ratio is not None else 'residual %.1e' % resid)
-        if not ok:
-            print("  %-19s HELD: %s" % (fn, why))
-            continue
-        genus, ginfo = starfish_genus(lets, fe.words['cube'], V, m)
-        want = 6 * p + 8 * q - 4
-        if genus != want:
-            print("  %-19s HELD: quotient genus %s != %d (%s)"
-                  % (fn, genus, want, ginfo))
-            continue
-        rt_loops = [[[float(c) for c in pt] for pt in lp] for lp in loops]
-        pick = None
-        for name in pl.fe_word_order(fe.words):
-            word = fe.words[name]
-            if any(ch not in lets for ch in word):
+        last = "no patch"
+        for slide, got in variants:
+            V, quads, lets, env, loops = got
+            resid = float(env.get('_plane_residual', 1.0))
+            T = np.asarray(pl._quads_to_tris(quads))
+            area = float(pl.mesh_area(np.asarray(V), T))
+            truth = spec.get('evolver')
+            ratio = area / truth['area'] if truth else None
+            ok = resid <= RESID_TOL and (
+                ratio is None or abs(ratio - 1.0) <= AREA_TOL)
+            why = ('area %.3f x Evolver, residual %.1e' % (ratio, resid)
+                   if ratio is not None else 'residual %.1e' % resid)
+            if not ok:
+                last = why
                 continue
-            mats = pl.eval_transform_expr(lets, word)
-            if not (1 < len(mats) <= 256):
+            genus, ginfo = starfish_genus(lets, fe.words['cube'], V, m)
+            want = 6 * p + 8 * q - 4
+            if genus != want:
+                last = ("quotient genus %s != %d (%s)"
+                        % (genus, want, ginfo))
                 continue
-            for tol in pl.FE_WELD_LADDER:
-                W, wf = pl.assemble_orbit(V, quads, mats, tol)
-                if not pl.fe_orbit_ok(W, wf):
+            rt_loops = [[[float(c) for c in pt] for pt in lp] for lp in loops]
+            pick = None
+            for name in pl.fe_word_order(fe.words):
+                word = fe.words[name]
+                if any(ch not in lets for ch in word):
                     continue
-                if runtime_ok(rt_loops, lets, word, tol):
-                    pick = (name, word, len(mats), tol)
+                mats = pl.eval_transform_expr(lets, word)
+                if not (1 < len(mats) <= 256):
+                    continue
+                for tol in pl.FE_WELD_LADDER:
+                    W, wf = pl.assemble_orbit(V, quads, mats, tol)
+                    if not pl.fe_orbit_ok(W, wf):
+                        continue
+                    if runtime_ok(rt_loops, lets, word, tol):
+                        pick = (name, word, len(mats), tol)
+                        break
+                if pick:
                     break
-            if pick:
-                break
-        if pick is None:
-            print("  %-19s HELD: no word assembles from the recorded "
-                  "boundary" % fn)
-            continue
-        name, word, ncopy, tol = pick
-        out[slug] = {
-            'source': fn,
-            'title': title,
-            'record_slug': slug,
-            'route': 'adjoint-synth',
-            'new_row': True,
-            'command': name,
-            'word': word,
-            'copies': ncopy,
-            'weld_tol': tol,
-            'plane_residual': round(resid, 6),
-            'patch_area': round(area, 6),
-            'evolver_area': (round(truth['area'], 6) if truth else None),
-            'quotient_genus': int(genus),
-            'loops': rt_loops,
-            'generators': {c: [float(x) for x in np.ravel(lets[c])]
-                           for c in sorted(lets)},
-        }
-        print("  %-19s -> %-28s %s=%r %3d copies  genus %d(=2*%d-1)  %s"
-              % (fn, slug, name, word, ncopy, g_label, (g_label + 1) // 2,
-                 why))
+            if pick is None:
+                last = "no word assembles from the recorded boundary"
+                continue
+            name, word, ncopy, tol = pick
+            out[slug] = {
+                'source': fn,
+                'title': title,
+                'record_slug': slug,
+                'route': 'adjoint-synth',
+                'frame_boundary': 'slide' if slide else 'pinned',
+                'new_row': True,
+                'command': name,
+                'word': word,
+                'copies': ncopy,
+                'weld_tol': tol,
+                'plane_residual': round(resid, 6),
+                'patch_area': round(area, 6),
+                'evolver_area': (round(truth['area'], 6) if truth else None),
+                'quotient_genus': int(genus),
+                'loops': rt_loops,
+                'generators': {c: [float(x) for x in np.ravel(lets[c])]
+                               for c in sorted(lets)},
+            }
+            print("  %-19s -> %-28s %s=%r %3d copies  genus %d(=2*%d-1)  %s"
+                  % (fn, slug, name, word, ncopy, g_label, (g_label + 1) // 2,
+                     why))
+            break
+        else:
+            print("  %-19s HELD: %s" % (fn, last))
     for (p, q), why in sorted(STARFISH_SYNTH_HELD.items()):
         print("  starfish %d-%d HELD: %s" % (p, q, why))
     print("  %d synthesized cells" % len(out))
