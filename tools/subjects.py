@@ -29,6 +29,8 @@ PARAMS = {
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
     # the two-colour field under its strands reads better than bare tubes
     "mesh.truchet_add": dict(size=6, output='BOTH', relief=0.25),
+    # the 6 x 10 pentomino packing fills the frame; the tray is sparse
+    "mesh.polyform_add": dict(mode='PACK'),
     # three levels: the three similar pieces still read at icon size
     "mesh.rectangle_dissection_add": dict(depth=3, relief=0.2),
     # The hero is a relief panel (built by SETUP) cut into stacked
