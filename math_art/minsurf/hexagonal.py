@@ -2326,6 +2326,21 @@ def spec_periods(key, n=20000, base=None):
     return leg(1.0 + 0j), leg(complex(tau))
 
 
+_PROBE_MEMO = {}
+
+
+def _wall_probes_cached(key):
+    """`spec_wall_probes` per (row, shape moduli); {} when it cannot run
+    for this row, so the caller falls back to measuring the patch."""
+    k = (key, _spec_state(key))
+    if k not in _PROBE_MEMO:
+        try:
+            _PROBE_MEMO[k] = spec_wall_probes(key)
+        except Exception:
+            _PROBE_MEMO[k] = {}
+    return _PROBE_MEMO[k]
+
+
 def spec_declared_elements(key, P):
     """Exact symmetry elements for a spec that DECLARES them.
 
@@ -2368,6 +2383,7 @@ def spec_declared_elements(key, P):
     if not planes and not axes:
         return None
     curves = dict(spec_curves(key, P))
+    probes = None
     out = {}
     for name, raw in planes.items():
         C = curves.get(name)
@@ -2375,9 +2391,23 @@ def spec_declared_elements(key, P):
             return None
         n = np.asarray(raw, dtype=float)
         n = n / np.linalg.norm(n)
-        out[name] = ('mirror', n,
-                     float(offs[name]) if name in offs else
-                     float(np.median(np.asarray(C, dtype=float) @ n)))
+        if name in offs:
+            r = float(offs[name])
+        else:
+            # Undeclared placement: the arc's own wall probe, which is
+            # converged, before the patch median, which is not.  On
+            # the triangle-group rows the median of the split bottom
+            # arc sits 3-5% short of the probe and creeps toward it
+            # with resolution (T'-R' at tau 0.6: 0.403 at n = 24, 0.434
+            # at 50, probe 0.456), so the cell it projected onto was
+            # resolution-dependent and the tiler's lattice steps fell
+            # off-axis at some n and not others.
+            if probes is None:
+                probes = _wall_probes_cached(key)
+            p = probes.get(name, probes.get(name + '#0'))
+            r = (float(np.asarray(p, dtype=float) @ n) if p is not None
+                 else float(np.median(np.asarray(C, dtype=float) @ n)))
+        out[name] = ('mirror', n, r)
     for name, raw in axes.items():
         C = curves.get(name)
         if C is None or len(C) < 3:
@@ -4031,7 +4061,9 @@ def _array_cell(V, Q, basis, counts):
 # contain.  plateau's code is not in `_spec_state`, so entries written
 # by version 7 while it still refused -- TR's 2x2x2 came back as one
 # cell -- kept being served from disk.
-@_geom_cache.memoise(version=8, extra=_spec_state)
+# version 9: undeclared wall offsets come from the converged wall probes
+# instead of the patch median (`spec_declared_elements`).
+@_geom_cache.memoise(version=9, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
