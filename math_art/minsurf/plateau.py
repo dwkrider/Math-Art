@@ -3232,7 +3232,8 @@ def _lattice_basis(lets, tmax, depth=12):
     return np.asarray(basis, dtype=float)
 
 
-def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
+def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
+                       spec=None):
     """Tile a datafile cell BY ITS GROUP rather than by moving the mesh.
 
     `tile_periodic` translates the assembled mesh by its bounding box
@@ -3275,12 +3276,18 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
     diagonal slab, not a box, and the cell-count controls mean "cells
     along the k-th lattice vector", not "along world x/y/z".
 
+    `spec` stands in for the `FE_CELLS[key]` entry -- `letters`,
+    `word` and optional `tol` -- so a cell assembled from some other
+    source of mirrors (the word-assembled Weierstrass rows in
+    `hexagonal`) tiles by the same gate.
+
     Returns `(V, faces)` or None (the letters reach no neighbour cell,
     the block would exceed `max_placements` copies, or the weld gate
     refused).
     """
-    from .fecells import FE_CELLS
-    spec = FE_CELLS[key]
+    if spec is None:
+        from .fecells import FE_CELLS
+        spec = FE_CELLS[key]
     lets = {k: np.asarray(v, dtype=float)
             for k, v in spec['letters'].items()}
     mats = dedupe_placements(np.asarray(Vpatch, float),
@@ -3639,6 +3646,40 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
         k = tuple(int(x) for x in ridx)
         if k not in cell_of:
             cell_of[k] = C
+    # The walk is depth-capped, so a far cell of the block (the (1, 1, 0)
+    # diagonal of Schoen's R'-R'' slab, whose steps are long products
+    # of half-turns) can be missing even though its two steps are known.
+    # Compose the step elements breadth-first to reach it: each maps
+    # the cell onto a cell, so every product does too.
+    want = set(itertools.product(range(cu), range(cv), range(cw)))
+    if not want <= set(cell_of):
+        gens = []
+        for e in ((1, 0, 0), (0, 1, 0), (0, 0, 1)):
+            C = cell_of.get(e)
+            if C is not None:
+                gens.extend([C, np.linalg.inv(C)])
+        frontier = [np.eye(4)]
+        seenk = {_matkey(np.eye(4))}
+        for _depth in range(2 * (cu + cv + cw)):
+            nxt = []
+            for A in frontier:
+                for G in gens:
+                    N = A @ G
+                    mk = _matkey(N)
+                    if mk in seenk:
+                        continue
+                    seenk.add(mk)
+                    idx = Sinv @ (N[:3, :3] @ c0 + N[:3, 3] - c0)
+                    ridx = np.round(idx)
+                    if not np.allclose(idx, ridx, atol=1e-6):
+                        continue
+                    k = tuple(int(x) for x in ridx)
+                    if k not in cell_of:
+                        cell_of[k] = N
+                    nxt.append(N)
+            frontier = nxt
+            if want <= set(cell_of) or len(seenk) > 4000:
+                break
     placed = []
     for i in range(cu):
         for j in range(cv):
@@ -4474,6 +4515,38 @@ def conjugate_surface(key, m=120, rings=20, iters=400, depth=2):
     return W, wf, n, mesh_area(np.asarray(V, dtype=float), T)
 
 
+def conjugate_block(key, Vcell, fcell, counts, m, rings):
+    """A block of conjugate cells, laid through the symmetry group.
+
+    A COUNTS triple arrives here instead of a reflection depth (the
+    operator hands these rows their Cells X/Y/Z, as it does the Evolver
+    cells).  Translating the assembled cell by its bounding box -- the
+    old route -- reaches only the axes whose walls happen to carry
+    matching samples: GW's cell tiled along y and z and refused x,
+    T-Wp's hexagonal cell refused y, and both shipped as slabs.  The
+    group knows the true neighbours, so the block comes from
+    `fe_cell_tile_group` with the cell word's letters plus every arc
+    mirror (the parallel pair that makes a period can sit outside the
+    word).  If the gate refuses, the bbox tiling stands in as before.
+    """
+    spec = CONJUGATE_SURFACES[key]
+    words = spec.get('words') or ()
+    if words:
+        V, quads, arc_planes = conjugate_patch(key, m=m, rings=rings)
+        lets = {ch: _reflection(*arc_planes[k])
+                for ch, k in spec['letters'].items()}
+        for i, pl_ in enumerate(arc_planes):
+            lets['_%d' % i] = _reflection(*pl_)
+        for tol in (1e-5, 3e-5, 1e-4):
+            got = fe_cell_tile_group(
+                None, V, [tuple(q) for q in quads], counts,
+                spec={'letters': lets, 'word': words[0], 'tol': tol})
+            if got is not None:
+                return got
+    W, wf, _n = tile_periodic(Vcell, [tuple(f) for f in fcell], counts)
+    return W, wf
+
+
 def conjugate_build(key, cells, res_per_cell, scale, theta):
     """TPMS_EXACT-compatible wrapper: build, centre, and fit into the
     2*scale cube the rest of the catalog uses."""
@@ -4486,8 +4559,13 @@ def conjugate_build(key, cells, res_per_cell, scale, theta):
     res = max(int(res_per_cell), 8)
     m = max(24, 3 * res)
     rings = max(6, res // 2)
-    depth = max(1, int(cells)) if np.isscalar(cells) else 2
+    counts = None
+    if not np.isscalar(cells):
+        counts = tuple(max(1, int(c)) for c in (list(cells) + [1, 1, 1])[:3])
+    depth = max(1, int(cells)) if counts is None else 2
     V, faces, _n, _a = conjugate_surface(key, m=m, rings=rings, depth=depth)
+    if counts is not None and max(counts) > 1:
+        V, faces = conjugate_block(key, V, faces, counts, m=m, rings=rings)
     V = np.asarray(V, dtype=float)
     if len(V):
         V = V - 0.5 * (V.max(0) + V.min(0))
