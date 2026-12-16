@@ -4026,7 +4026,12 @@ def _array_cell(V, Q, basis, counts):
 # neither enters `_spec_state`, so the version must carry the change.
 # version 7: a counts tuple tiles the word-assembled rows with no
 # `cell_basis` through the symmetry group (`spec_word_tile`).
-@_geom_cache.memoise(version=7, extra=_spec_state)
+# version 8: the group tiler in plateau (`fe_cell_tile_group`: step
+# composition for missing cells, region cap) changed what those blocks
+# contain.  plateau's code is not in `_spec_state`, so entries written
+# by version 7 while it still refused -- TR's 2x2x2 came back as one
+# cell -- kept being served from disk.
+@_geom_cache.memoise(version=8, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
