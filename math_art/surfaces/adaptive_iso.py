@@ -45,6 +45,16 @@
 # honest target is a clean cone truncated at one fine cell, which
 # uniform final depth already delivers.
 #
+# THIN LAYERS (optional, `thin=`).  Sign sampling cannot see a layer of
+# one sign thinner than a cell -- two sheets almost touching -- since no
+# lattice edge crosses it.  The thin pass probes the near-but-uncrossed
+# cells for such a layer, remeshes the cells it runs through on a
+# lattice `thin` times finer, follows the layer outward while it stays
+# hidden, and stitches the patches into the main mesh by splitting the
+# main triangles along the fine seams, so the result stays conforming.
+# Fields without such a layer come out bitwise unchanged.  Details in
+# the section comment above `_thin_probe`.
+#
 # References:
 # - A. Doi and A. Koide, "An efficient method of triangulating
 #   equi-valued surfaces by using tetrahedral cells", IEICE Trans.
@@ -292,7 +302,8 @@ _CHILD_CORNER = [[(a + oi, b + oj, c + ok) for (oi, oj, ok) in _CUBE]
                  for (a, b, c) in _CHILD]
 
 
-def _refine(grid, ci, cj, ck, lvl, depth, res, kappa, final):
+def _refine(grid, ci, cj, ck, lvl, depth, res, kappa, final,
+            thin=False):
     """One subdivision round: evaluate the 3x3x3 point block of every
     parent cell at the child level, decide each child's activity, and
     return the active children -- plus their corner values when this is
@@ -303,12 +314,17 @@ def _refine(grid, ci, cj, ck, lvl, depth, res, kappa, final):
     parent; the duplication (~2x on a surface-hugging set) measured
     cheaper than deduplicating tens of millions of ids per level, and
     it cannot cause seams: a shared point has one global id, hence one
-    coordinate triple, hence bitwise one value."""
+    coordinate triple, hence bitwise one value.
+
+    With `thin` (final level only) the cells that pass the near test
+    but carry no sign change are returned as well, with their corner
+    values, for the thin-layer pass (`_thin_cells`)."""
     sub = 1 << (depth - lvl - 1)     # child cell edge, fine units
     hx = float(sub * grid.step[0])
     hy = float(sub * grid.step[1])
     hz = float(sub * grid.step[2])
     out_i, out_j, out_k, out_v = [], [], [], []
+    near_i, near_j, near_k, near_v = [], [], [], []
     chunk = max(1, _CHUNK // 27)
     for a0 in range(0, len(ci), chunk):
         a1 = min(a0 + chunk, len(ci))
@@ -335,6 +351,14 @@ def _refine(grid, ci, cj, ck, lvl, depth, res, kappa, final):
             cross = neg.any(axis=0) & ~neg.all(axis=0)
             act = cross if final else \
                 (cross | _near_mask(V, hx, hy, hz, kappa))
+            if final and thin:
+                nr = np.nonzero(_near_mask(V, hx, hy, hz, kappa)
+                                & ~cross)[0]
+                if len(nr):
+                    near_i.append(pi[nr] + a)
+                    near_j.append(pj[nr] + b)
+                    near_k.append(pk[nr] + c)
+                    near_v.append(V[:, nr])
             sel = np.nonzero(act)[0]
             if not len(sel):
                 continue
@@ -343,12 +367,15 @@ def _refine(grid, ci, cj, ck, lvl, depth, res, kappa, final):
             out_k.append(pk[sel] + c)
             if final:
                 out_v.append(V[:, sel])
+    z = np.zeros(0, dtype=np.int64)
+    near = ((np.concatenate(near_i), np.concatenate(near_j),
+             np.concatenate(near_k), np.concatenate(near_v, axis=1))
+            if near_i else (z, z, z, np.zeros((8, 0))))
     if not out_i:
-        z = np.zeros(0, dtype=np.int64)
-        return z, z, z, np.zeros((8, 0))
+        return z, z, z, np.zeros((8, 0)), near
     return (np.concatenate(out_i), np.concatenate(out_j),
             np.concatenate(out_k),
-            np.concatenate(out_v, axis=1) if final else None)
+            np.concatenate(out_v, axis=1) if final else None, near)
 
 
 def _extract(grid, ci, cj, ck, cvals):
@@ -356,18 +383,23 @@ def _extract(grid, ci, cj, ck, cvals):
     known corner values; returns (ntri, 3) global lattice-edge keys or
     None.  Same tables, same orientation calibration and the same
     edge-key weld as the uniform pass in minsurf.tpms."""
+    base, offs = _cell_ids(grid, ci, cj, ck, 1)
+    return _extract_ids([base + o for o in offs], cvals, grid.npt)
+
+
+def _extract_ids(ids, cvals, npt):
+    """The marching-tetrahedra core of `_extract`, on explicit corner
+    point ids (8 arrays, in _CUBE order); an edge's key is
+    min * npt + max, so `npt` must exceed every id."""
     global _ORIENT
     if _ORIENT is None:
         _ORIENT = _orientation_flags()
-    base, offs = _cell_ids(grid, ci, cj, ck, 1)
-    npt = grid.npt
     out = []
     for ti, (a, b, c, d) in enumerate(_TETS):
         fa, fb, fc, fd = cvals[a], cvals[b], cvals[c], cvals[d]
         code = ((fa < 0).astype(np.int8) | ((fb < 0) << 1)
                 | ((fc < 0) << 2) | ((fd < 0) << 3))
-        tet = (base + offs[a], base + offs[b],
-               base + offs[c], base + offs[d])
+        tet = (ids[a], ids[b], ids[c], ids[d])
         present = np.bincount(code.ravel(), minlength=16)
 
         def edge(sel, x, y):
@@ -444,6 +476,11 @@ def _place(grid, keys, polish, iters, solver='auto'):
     extractions (`_AUTO_MIN` edges) always bisect: they are cheap
     either way, and stay bitwise reproducible."""
     mn, mx = np.divmod(keys, grid.npt)
+    return _place_edges(grid, mn, mx, polish, iters, solver)
+
+
+def _place_edges(grid, mn, mx, polish, iters, solver='auto'):
+    """`_place` on explicit lattice-edge end ids."""
     ax, ay, az = grid.coords(mn)
     bx, by, bz = grid.coords(mx)
     t0 = time.perf_counter()
@@ -456,7 +493,7 @@ def _place(grid, keys, polish, iters, solver='auto'):
                          az + t * (bz - az)], axis=-1)
     if solver == 'auto':
         solver = 'bisect'
-        if len(keys) >= _AUTO_MIN:
+        if len(mn) >= _AUTO_MIN:
             t_op = _BIG
             for _ in range(3):        # one op is a noisy clock; take
                 t0 = time.perf_counter()  # the fastest of three
@@ -608,8 +645,443 @@ def _secant(ta, tb, fa, fb):
     return np.where(np.isfinite(ts) & (ts >= ta) & (ts <= tb),
                     ts, 0.5 * (ta + tb))
 
+# ----------------------------------------------------------------------
+# thin layers
+# ----------------------------------------------------------------------
+#
+# Sign sampling cannot see a layer of the minority sign thinner than a
+# cell: no lattice edge crosses it, so it yields no triangles however
+# close the near test says the surface is.  Such layers are real -- two
+# sheets of the surface almost touching, as around the flat nodes of
+# van Straten's octics, where the gap between the sheets stays under a
+# third of a fine cell for half a unit around each node.  The pass
+# below finds the cells such a layer runs through and meshes them, and
+# their neighbours, on a lattice `thin` times finer:
+#
+#   1. CANDIDATES are the final-level cells the near test keeps but
+#      whose corners all share one sign.
+#   2. PROBE.  A Newton step from the cell's smallest-|F| corner says
+#      whether the surface it points at lies inside the cell (an
+#      ordinary sheet passing next door points out of it).  Survivors
+#      get a 1-D search along the gradient for the extremum of F --
+#      the ridge of the layer.  Where F has the minority sign there
+#      (within half a cell, as a line from a corner along a tilted
+#      gradient leaves through the corner's own face at once), the cell
+#      CONTAINING that point is confirmed.
+#   3. REMESH the confirmed cells plus their face neighbours (only
+#      cells already near or crossing) on the finer lattice.  It
+#      subdivides the main one, so a crossing on a main lattice edge
+#      is found on that edge by both meshes; those vertices are
+#      snapped together, and the only seam left is the polyline the
+#      fine mesh draws across a shared face where the main mesh draws
+#      one segment -- a gap of the order of the curvature times a cell
+#      squared.
+#
+# A layer still thinner than a FINE cell (the last stretch into a node,
+# where its width goes to zero) stays unresolved; that is the cone
+# apex no sampling resolves, which the singular-point engine rebuilds.
+
+
+# for each cube corner and axis: the corner across that axis, and the
+# sign taking the difference to a forward derivative
+_FLIP = [np.array([_CUBE.index(tuple(c[q] ^ (q == ax) for q in range(3)))
+                   for c in _CUBE]) for ax in range(3)]
+_DIRSGN = [np.array([1.0 - 2.0 * c[ax] for c in _CUBE]) for ax in range(3)]
+
+
+# rounds of growing a thin-layer patch along its layer
+_THIN_GROW = 64
+
+
+def _thin_probe(grid, ci, cj, ck, V):
+    """Points of the minority sign that the probe finds from near,
+    uncrossed cells (see the section comment), as an (n, 3) array: the
+    cells that CONTAIN them are the ones a thin layer runs through."""
+    h = np.array(grid.step)
+    n = len(ci)
+    found = np.zeros((0, 3))
+    if not n:
+        return found
+    off = np.array(_CUBE, dtype=float) * h
+    c0 = np.stack([grid.lo[0] + ci * h[0], grid.lo[1] + cj * h[1],
+                   grid.lo[2] + ck * h[2]], axis=1)
+    sgn = np.where(V[0] < 0.0, -1.0, 1.0)
+    diag = float(np.linalg.norm(h))
+    dl = 1e-3 * float(h.min())
+    E = np.eye(3)
+
+    def F(X):
+        return grid.raw(X[:, 0], X[:, 1], X[:, 2])
+
+    def grad(X):
+        return np.stack([(F(X + dl * E[a]) - F(X - dl * E[a]))
+                         / (2.0 * dl) for a in range(3)], axis=1)
+
+    def inside(X, c):
+        # half a cell of slack: a line from a corner along a slightly
+        # tilted gradient leaves the cell through the corner's own face
+        # at once, and the remesh takes in the neighbours anyway
+        return np.all((X >= c - 0.5 * h) & (X <= c + 1.5 * h), axis=1)
+
+    a = np.argmin(np.abs(V), axis=0)
+    # pre-screen from the corner values alone (no field evaluation, so
+    # a field with no thin layer pays almost nothing): the Newton step
+    # from the smallest corner, with the gradient from the three cell
+    # edges at that corner
+    cols = np.arange(n)
+    f0 = V[a, cols]
+    gc = np.stack([(V[_FLIP[ax][a], cols] - f0) * _DIRSGN[ax][a] / h[ax]
+                   for ax in range(3)], axis=1)
+    with np.errstate(all='ignore'):
+        gg = np.einsum('ij,ij->i', gc, gc)
+        step = (f0 / gg)[:, None] * gc
+    # where the step stays within the cell (and half a cell of slack:
+    # Newton from a corner overshoots a ridge), the surface it points
+    # at may be inside; an ordinary sheet next door is pointed out of it
+    rel = off[a] - step
+    pre = np.isfinite(rel).all(axis=1) & (gg > 0.0)
+    pre &= np.all((rel >= -0.5 * h) & (rel <= 1.5 * h), axis=1)
+    idx = np.nonzero(pre)[0]
+    if not len(idx):
+        return found
+    x0 = c0[idx] + off[a[idx]]
+    with np.errstate(all='ignore'):
+        g = grad(x0)
+    ok = np.isfinite(g).all(axis=1) & (np.einsum('ij,ij->i', g, g) > 0)
+    idx, x0, g = idx[ok], x0[ok], g[ok]
+    if not len(idx):
+        return found
+    c, s = c0[idx], sgn[idx]
+    d = g / np.linalg.norm(g, axis=1)[:, None]
+    # coarse scan along the gradient line, then Newton on dF/dt = 0
+    best_t = np.zeros(len(idx))
+    best_v = s * F(x0)
+    pts = []
+    for t in np.linspace(-diag, diag, 17):
+        X = x0 + t * d
+        v = s * F(X)
+        pts.append(X[(v < 0.0) & inside(X, c)])
+        better = v < best_v
+        best_t = np.where(better, t, best_t)
+        best_v = np.where(better, v, best_v)
+    t = best_t
+    with np.errstate(all='ignore'):
+        for _ in range(8):
+            fp = F(x0 + (t + dl)[:, None] * d)
+            fm = F(x0 + (t - dl)[:, None] * d)
+            f0 = F(x0 + t[:, None] * d)
+            g1 = (fp - fm) / (2.0 * dl)
+            g2 = (fp - 2.0 * f0 + fm) / (dl * dl)
+            step = np.where(s * g2 > 0.0, -g1 / g2, 0.0)
+            step = np.where(np.isfinite(step), step, 0.0)
+            t = np.clip(t + np.clip(step, -diag, diag), -diag, diag)
+    X = x0 + t[:, None] * d
+    pts.append(X[(s * F(X) < 0.0) & inside(X, c)])
+    return np.concatenate(pts, axis=0)
+
+
+def _lin(dims, ci, cj, ck):
+    return (ci * dims[1] + cj) * dims[2] + ck
+
+
+def _thin_cells(grid, near, cross):
+    """Linear ids of the cells to remesh finer: confirmed thin-layer
+    cells plus their face neighbours among the near or crossing cells;
+    None when there are none."""
+    ni, nj, nk, V = near
+    X = _thin_probe(grid, ni, nj, nk, V)
+    if not len(X):
+        return None
+    D = grid.dims
+    c = np.floor((X - grid.lo) / np.array(grid.step)).astype(np.int64)
+    c = np.clip(c, 0, np.array(D) - 1)
+    hl = _uniq(_lin(D, c[:, 0], c[:, 1], c[:, 2]))
+    # a hit counts only in a cell whose corners all share one sign --
+    # where the layer is HIDDEN.  A probe line from a cell next to an
+    # ordinary sheet crosses that sheet in a crossing cell, which the
+    # main mesh already has.
+    hl = hl[np.isin(hl, _lin(D, ni, nj, nk))]
+    if not len(hl):
+        return None
+    hi_, rem = np.divmod(hl, D[1] * D[2])
+    hj, hk = np.divmod(rem, D[2])
+    di, dj, dk = _dilate(hi_, hj, hk, D)
+    pool = np.concatenate([_lin(D, ni, nj, nk), _lin(D, *cross)])
+    L = _lin(D, di, dj, dk)
+    L = L[np.isin(L, pool)]
+    return np.unique(np.concatenate([L, _lin(D, hi_, hj, hk)]))
+
+
+def _thin_mesh(grid, cells, m, polish, iters, solver):
+    """Mesh the cells (linear ids) on a lattice m times finer.  Returns
+    (verts, tris, end_a, end_b): the fine-lattice end ids of the edge
+    each vertex lies on, for snapping to the main mesh."""
+    D = grid.dims
+    g2 = _Grid(grid.field, grid.lo, grid.hi, tuple(d * m for d in D),
+               grid.nudge)
+    ci, rem = np.divmod(cells, D[1] * D[2])
+    cj, ck = np.divmod(rem, D[2])
+    o = np.arange(m + 1, dtype=np.int64)
+    ids8, vals8 = [[] for _ in range(8)], [[] for _ in range(8)]
+    chunk = max(1, _CHUNK // (m + 1) ** 3)
+    for a0 in range(0, len(ci), chunk):
+        a1 = min(a0 + chunk, len(ci))
+        pi = ci[a0:a1, None] * m + o
+        pj = cj[a0:a1, None] * m + o
+        pk = ck[a0:a1, None] * m + o
+        B = g2.sampled((g2.lo[0] + pi * g2.step[0])[:, :, None, None],
+                       (g2.lo[1] + pj * g2.step[1])[:, None, :, None],
+                       (g2.lo[2] + pk * g2.step[2])[:, None, None, :])
+        n = a1 - a0
+        if B.shape != (n, m + 1, m + 1, m + 1):
+            B = np.broadcast_to(B, (n, m + 1, m + 1, m + 1))
+        C = [B[:, oi:oi + m, oj:oj + m, ok:ok + m].reshape(n, -1)
+             for (oi, oj, ok) in _CUBE]
+        neg = np.stack([c < 0.0 for c in C])
+        cross = neg.any(axis=0) & ~neg.all(axis=0)
+        cc, sub = np.nonzero(cross)
+        if not len(cc):
+            continue
+        si, rem2 = np.divmod(sub, m * m)
+        sj, sk = np.divmod(rem2, m)
+        base = ((pi[cc, si]) * g2.sx + (pj[cc, sj]) * g2.sy
+                + pk[cc, sk])
+        for q, (oi, oj, ok) in enumerate(_CUBE):
+            ids8[q].append(base + oi * g2.sx + oj * g2.sy + ok)
+            vals8[q].append(C[q][cc, sub])
+    if not ids8[0]:
+        z = np.zeros(0, dtype=np.int64)
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), z, z
+    ids8 = [np.concatenate(a) for a in ids8]
+    cvals = np.stack([np.concatenate(a) for a in vals8])
+    U = _uniq(np.concatenate(ids8))
+    nu = len(U)
+    keys = _extract_ids([np.searchsorted(U, a) for a in ids8], cvals, nu)
+    if keys is None:
+        z = np.zeros(0, dtype=np.int64)
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), z, z
+    uniq, inv = _uniq(keys.ravel(), inverse=True)
+    mn, mx = np.divmod(uniq, nu)
+    ea, eb = U[mn], U[mx]
+    verts = _place_edges(g2, ea, eb, polish, iters, solver)
+    return verts, inv.reshape(-1, 3), ea, eb
+
+
+def _snap_to_main(grid, m, ea, eb, Vs, main_keys, Vm):
+    """Index into the main vertices for each fine vertex lying on a
+    main lattice edge that the main mesh also crosses (at the same
+    point), else -1."""
+    out = np.full(len(ea), -1, dtype=np.int64)
+    if not len(ea) or not len(main_keys):
+        return out
+    sx2 = (grid.dims[1] * m + 1) * (grid.dims[2] * m + 1)
+    sy2 = grid.dims[2] * m + 1
+
+    def ijk(ids):
+        i, r = np.divmod(ids, sx2)
+        j, k = np.divmod(r, sy2)
+        return np.stack([i, j, k], axis=1)
+
+    A, B = ijk(ea), ijk(eb)
+    e = B - A                       # tet edge directions are 0/1 vectors
+    r = A % m
+    t = np.max(np.where(e == 1, r, 0), axis=1)
+    ok = np.all(np.where(e == 0, r == 0, r == t[:, None]), axis=1)
+    ok &= np.all((e == 0) | (e == 1), axis=1)
+    S = (A - t[:, None] * e) // m
+    Sb = S + e
+    ka = S[:, 0] * grid.sx + S[:, 1] * grid.sy + S[:, 2]
+    kb = Sb[:, 0] * grid.sx + Sb[:, 1] * grid.sy + Sb[:, 2]
+    key = np.minimum(ka, kb) * grid.npt + np.maximum(ka, kb)
+    pos = np.clip(np.searchsorted(main_keys, key), 0, len(main_keys) - 1)
+    ok &= main_keys[pos] == key
+    near = np.linalg.norm(Vs - Vm[pos], axis=1) <= 1e-2 * min(grid.step) / m
+    ok &= near
+    out[ok] = pos[ok]
+    return out
+
+
+def _merge_parts(parts):
+    """Join fine meshes made separately on one fine lattice: a vertex
+    is identified by the lattice edge it lies on."""
+    parts = [q for q in parts if len(q[1])]
+    if not parts:
+        z = np.zeros(0, dtype=np.int64)
+        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), z, z
+    if len(parts) == 1:
+        return parts[0]
+    V = np.concatenate([q[0] for q in parts])
+    ea = np.concatenate([q[2] for q in parts])
+    eb = np.concatenate([q[3] for q in parts])
+    off = np.cumsum([0] + [len(q[0]) for q in parts[:-1]])
+    T = np.concatenate([q[1] + o for q, o in zip(parts, off)])
+    U = _uniq(np.concatenate([ea, eb]))
+    key = np.searchsorted(U, ea) * len(U) + np.searchsorted(U, eb)
+    _k, first, back = np.unique(key, return_index=True,
+                                return_inverse=True)
+    return V[first], back.ravel()[T], ea[first], eb[first]
+
+
+def _thin_frontier(grid, Vs, Ts, cells):
+    """Cells to add to a thin-layer patch.  Where the outline of the
+    fine mesh meets a main lattice edge, the main mesh must have a
+    vertex there for the two to join -- which it does only if that
+    edge's two main samples differ in sign.  Where they agree, the
+    layer runs on, hidden from the main lattice, and the four cells
+    around that edge join the patch."""
+    z = np.zeros(0, dtype=np.int64)
+    if not len(Ts):
+        return z
+    E = np.sort(np.concatenate([Ts[:, [0, 1]], Ts[:, [1, 2]],
+                                Ts[:, [2, 0]]]), axis=1)
+    key = E[:, 0] * len(Vs) + E[:, 1]
+    _u, idx, cnt = np.unique(key, return_index=True, return_counts=True)
+    W = _uniq(E[idx[cnt == 1]].ravel())
+    if not len(W):
+        return z
+    h = np.array(grid.step)
+    D = np.array(grid.dims)
+    rel = (Vs[W] - grid.lo) / h
+    whole = np.abs(rel - np.round(rel)) < 1e-6
+    on_edge = whole.sum(axis=1) == 2
+    if not on_edge.any():
+        return z
+    rel, whole = rel[on_edge], whole[on_edge]
+    ax = np.argmin(whole, axis=1)              # the edge's own axis
+    P0 = np.round(rel).astype(np.int64)
+    rows = np.arange(len(rel))
+    P0[rows, ax] = np.floor(rel[rows, ax]).astype(np.int64)
+    P1 = P0.copy()
+    P1[rows, ax] += 1
+    X0, X1 = grid.lo + P0 * h, grid.lo + P1 * h
+    v0 = grid.raw(X0[:, 0], X0[:, 1], X0[:, 2])
+    v1 = grid.raw(X1[:, 0], X1[:, 1], X1[:, 2])
+    lost = (v0 < 0.0) == (v1 < 0.0)
+    if not lost.any():
+        return z
+    P0, ax = P0[lost], ax[lost]
+    out = []
+    for d1 in (-1, 0):
+        for d2 in (-1, 0):
+            c = P0.copy()
+            o1 = (ax + 1) % 3
+            o2 = (ax + 2) % 3
+            c[np.arange(len(c)), o1] += d1
+            c[np.arange(len(c)), o2] += d2
+            ok = np.all((c >= 0) & (c < D), axis=1)
+            out.append(_lin(grid.dims, c[ok, 0], c[ok, 1], c[ok, 2]))
+    new = _uniq(np.concatenate(out))
+    return new[~np.isin(new, cells)]
+
+
+def _stitch_seams(verts, tris, n_main, m):
+    """Close the T-junction seams between the main mesh (the first
+    n_main triangles) and the finer thin-layer patches.  Where the fine
+    mesh crosses a shared cell face it draws a polyline of up to ~m
+    edges between two vertices the main mesh joins by one edge; that
+    main edge is open, and so is every edge of the polyline.  Each
+    such main triangle is split along the polyline (a fan from its
+    third vertex, or from a new centre vertex when more than one of
+    its edges is split), which makes the mesh conforming: edge-based
+    piece labelling then sees one surface again."""
+    T = np.asarray(tris, dtype=np.int64)
+    E = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    lo, hi = np.minimum(E[:, 0], E[:, 1]), np.maximum(E[:, 0], E[:, 1])
+    key = lo * len(verts) + hi
+    _u, inv, cnt = np.unique(key, return_inverse=True,
+                             return_counts=True)
+    open_ = cnt[inv] == 1
+    nt = len(T)
+    tri_of = np.tile(np.arange(nt), 3)
+    fine_open = open_ & (tri_of >= n_main)
+    main_open = np.nonzero(open_ & (tri_of < n_main))[0]
+    if not len(main_open) or not fine_open.any():
+        return verts, T
+    adj = {}
+    for a, b in E[fine_open]:
+        adj.setdefault(int(a), []).append(int(b))
+        adj.setdefault(int(b), []).append(int(a))
+    maxlen = 3 * m + 2
+    splits = {}                 # main triangle -> {slot: path}
+    for e in main_open:
+        a, b = int(E[e, 0]), int(E[e, 1])
+        if a not in adj or b not in adj:
+            continue
+        # breadth-first along the fine open edges, kept short and
+        # close to the segment a-b
+        A, B = verts[a], verts[b]
+        ab = B - A
+        L2 = float(ab @ ab)
+        if L2 <= 0.0:
+            continue
+        prev = {a: -1}
+        frontier = [a]
+        found = False
+        for _depth in range(maxlen):
+            nxt = []
+            for u in frontier:
+                for w in adj.get(u, ()):
+                    if w in prev:
+                        continue
+                    q = verts[w] - A
+                    t = float(q @ ab) / L2
+                    off = q - t * ab
+                    if t < -0.05 or t > 1.05 or                             float(off @ off) > 0.0625 * L2:
+                        continue
+                    prev[w] = u
+                    if w == b:
+                        found = True
+                        break
+                    nxt.append(w)
+                if found:
+                    break
+            if found or not nxt:
+                break
+            frontier = nxt
+        if not found:
+            continue
+        path = []
+        w = prev[b]
+        while w != a:
+            path.append(w)
+            w = prev[w]
+        if not path:
+            continue
+        path.reverse()          # a -> ... -> b, interior vertices only
+        ti = int(e % nt)
+        slot = int(e // nt)     # edge (slot, slot + 1) of the triangle
+        splits.setdefault(ti, {})[slot] = path
+    if not splits:
+        return verts, T
+    keep = np.ones(nt, dtype=bool)
+    new_t, new_v = [], []
+    nv = len(verts)
+    for ti, sp in splits.items():
+        keep[ti] = False
+        v = [int(x) for x in T[ti]]
+        if len(sp) == 1:
+            slot, path = next(iter(sp.items()))
+            x, y, c = v[slot], v[(slot + 1) % 3], v[(slot + 2) % 3]
+            chain = [x] + path + [y]
+            for p0, p1 in zip(chain[:-1], chain[1:]):
+                new_t.append((p0, p1, c))
+        else:
+            ring = []
+            for slot in range(3):
+                ring.append(v[slot])
+                ring.extend(sp.get(slot, []))
+            cen = nv + len(new_v)
+            new_v.append(verts[v].mean(axis=0))
+            for p0, p1 in zip(ring, ring[1:] + ring[:1]):
+                new_t.append((p0, p1, cen))
+    if new_v:
+        verts = np.vstack([verts, np.asarray(new_v)])
+    T = np.vstack([T[keep], np.asarray(new_t, dtype=np.int64)])
+    return verts, T
+
+
 def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
-            polish=True, iters=14, nudge=1e-9, solver='auto'):
+            polish=True, iters=14, nudge=1e-9, solver='auto', thin=0):
     """Extract the zero level set of `field` over the box.
 
     `res` is the BASE sample grid (cells per axis, int or 3-tuple):
@@ -622,6 +1094,11 @@ def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
     inside the refined region (see the module header on cracks).
     `solver` picks the vertex-placement root solver: 'bisect', 'chord'
     or 'auto' (by measured field cost; see `_place`).
+    `thin` > 1 adds the thin-layer pass: cells a layer thinner than a
+    cell runs through are found and meshed on a lattice `thin` times
+    finer (see the section comment above `_thin_probe`).  0 (the
+    default) leaves the extraction exactly as without it, and so does
+    any field with no such layer.
     """
     if np.isscalar(res):
         res = (int(res),) * 3
@@ -634,13 +1111,19 @@ def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
     dims = tuple(r << depth for r in res)
     grid = _Grid(field, box_min, box_max, dims, nudge)
 
+    thin = int(thin) if thin and int(thin) > 1 else 0
     ci, cj, ck = _level0(grid, res, kappa)
     cvals = None
+    near = None
     for lvl in range(depth):
         dims_l = tuple(r << lvl for r in res)
         ci, cj, ck = _dilate(ci, cj, ck, dims_l)
-        ci, cj, ck, cvals = _refine(grid, ci, cj, ck, lvl, depth, res,
-                                    kappa, final=(lvl == depth - 1))
+        final = lvl == depth - 1
+        ci, cj, ck, cvals, nr = _refine(grid, ci, cj, ck, lvl, depth,
+                                        res, kappa, final=final,
+                                        thin=bool(thin) and final)
+        if final:
+            near = nr
 
     if depth == 0:
         # no refinement pass ran, so extraction values come straight
@@ -649,17 +1132,54 @@ def contour(field, box_min, box_max, res, depth=2, kappa=1.0,
         cvals = np.stack([grid.sampled_at(base + o) for o in offs])
         neg = cvals < 0.0
         cross = neg.any(axis=0) & ~neg.all(axis=0)
+        if thin:
+            near = (ci[~cross], cj[~cross], ck[~cross], cvals[:, ~cross])
         ci, cj, ck, cvals = ci[cross], cj[cross], ck[cross], \
             cvals[:, cross]
 
-    if not len(ci):
-        return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
-    keys = _extract(grid, ci, cj, ck, cvals)
+    fine = None
+    if thin and near is not None and len(near[0]):
+        cells = _thin_cells(grid, near, (ci, cj, ck))
+        if cells is not None and len(cells):
+            # follow each layer out of the probed cells while it stays
+            # hidden (bounded: a layer ends, or turns into one the main
+            # mesh resolves).  Each round meshes only the cells it adds;
+            # the parts share their fine lattice, so they are merged on
+            # it afterwards.
+            parts = []
+            todo = cells
+            for _round in range(_THIN_GROW):
+                part = _thin_mesh(grid, todo, thin, polish, iters, solver)
+                parts.append(part)
+                todo = _thin_frontier(grid, part[0], part[1], cells)
+                if not len(todo):
+                    break
+                cells = np.union1d(cells, todo)
+            fine = _merge_parts(parts)
+            keep = ~np.isin(_lin(grid.dims, ci, cj, ck), cells)
+            ci, cj, ck, cvals = ci[keep], cj[keep], ck[keep], \
+                cvals[:, keep]
+
+    keys = _extract(grid, ci, cj, ck, cvals) if len(ci) else None
     if keys is None:
+        uniq = np.zeros(0, dtype=np.int64)
+        tris = np.zeros((0, 3), dtype=np.int64)
+        verts = np.zeros((0, 3))
+    else:
+        uniq, inv = _uniq(keys.ravel(), inverse=True)
+        tris = inv.reshape(-1, 3)
+        verts = _place(grid, uniq, polish, iters, solver)
+    if fine is not None and len(fine[1]):
+        Vs, Ts, ea, eb = fine
+        snap = _snap_to_main(grid, thin, ea, eb, Vs, uniq, verts)
+        new = snap < 0
+        index = np.where(new, len(verts) + np.cumsum(new) - 1, snap)
+        n_main = len(tris)
+        verts = np.vstack([verts, Vs[new]])
+        tris = np.vstack([tris, index[Ts]])
+        verts, tris = _stitch_seams(verts, tris, n_main, thin)
+    if not len(tris):
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
-    uniq, inv = _uniq(keys.ravel(), inverse=True)
-    tris = inv.reshape(-1, 3)
-    verts = _place(grid, uniq, polish, iters, solver)
 
     # cosmetic weld of near-coincident crossings + degenerate-triangle
     # drop, exactly as the uniform pass does (watertightness is already
@@ -796,6 +1316,52 @@ def _selftest():
     print("adaptive_iso: bisect and chord solvers agree (same %d tris, "
           "vertices within %.1e of a cell) %s"
           % (len(Tb), gap, 'OK' if good else 'FAIL'))
+
+    # 6. a thin layer: F > 0 only in a tilted slab 0.38 of a fine cell
+    # thick.  Without the thin pass only scraps are found, where the
+    # tilted slab happens to pass over a lattice point; with it both
+    # faces of the slab appear, on the surface, with their full area,
+    # and open only at the box.
+    eps = 0.012
+    f = lambda X, Y, Z: eps * eps - (Z - 0.1 * X - 0.031) ** 2
+    V0, T0 = contour(f, (-1.0,) * 3, (1.0,) * 3, 16, depth=1)
+    V, T = contour(f, (-1.0,) * 3, (1.0,) * 3, 16, depth=1, thin=4)
+    def _area(V_, T_):
+        if not len(T_):
+            return 0.0
+        p, q, w = V_[T_[:, 0]], V_[T_[:, 1]], V_[T_[:, 2]]
+        return 0.5 * float(np.linalg.norm(np.cross(q - p, w - p),
+                                          axis=1).sum())
+
+    want = 2.0 * 4.0 * np.sqrt(1.01)
+    area0 = _area(V0, T0)
+    good = area0 < 0.5 * want and len(T) > 0
+    res_ = float(np.abs(np.abs(V[:, 2] - 0.1 * V[:, 0] - 0.031)
+                        - eps).max()) if len(T) else 1.0
+    area = _area(V, T)
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]],
+                                T[:, [2, 0]]]), axis=1)
+    eu, cnt = np.unique(e, axis=0, return_counts=True)
+    rim = eu[cnt == 1]
+    on_box = bool((np.abs(np.abs(V[rim]).max(axis=2) - 1.0)
+                   < 1e-6).all()) if len(rim) else True
+    good = (good and res_ < 1e-7 and abs(area - want) < 0.05 * want
+            and on_box and bool((cnt <= 2).all()))
+    ok &= good
+    print("adaptive_iso: thin layer (%.2f of a cell) needs the thin "
+          "pass (area %.3f -> %.3f vs %.3f, off-surface %.1e, open only "
+          "at the box: %s) %s"
+          % (2 * eps / (2.0 / 32), area0, area, want, res_, on_box,
+             'OK' if good else 'FAIL'))
+
+    # 7. and a field with no thin layer comes out bitwise unchanged
+    f = lambda X, Y, Z: X ** 4 + Y ** 4 + Z ** 4 - X * Y * Z - 1.0137
+    Va, Ta = contour(f, (-1.5,) * 3, (1.5,) * 3, 24, depth=1)
+    Vt, Tt = contour(f, (-1.5,) * 3, (1.5,) * 3, 24, depth=1, thin=4)
+    good = np.array_equal(Va, Vt) and np.array_equal(Ta, Tt)
+    ok &= good
+    print("adaptive_iso: no thin layer, thin pass changes nothing %s"
+          % ('OK' if good else 'FAIL'))
 
     if not ok:
         raise AssertionError("adaptive_iso self-test failed")

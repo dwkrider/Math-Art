@@ -2336,14 +2336,24 @@ def _clip_of(kind, clip=0.0, **params):
     return shape, r * float(params.get('size', 1.0))
 
 
-@_geom_cache.memoise(version=4)
+# Thin-layer remesh factor for the extractor (adaptive_iso.contour's
+# `thin`).  Two sheets closer together than a fine cell -- as around the
+# flat nodes of van Straten's octics, where the gap stays under a third
+# of a cell for half a unit around each node -- give no sign change to
+# sample, so without it whole patches between the nodes go missing.
+# 4 resolves gaps down to a quarter of a fine cell; 8 halves that again
+# at about three times the triangles in the remeshed patches.
+THIN_REMESH = 4
+
+
+@_geom_cache.memoise(version=5)
 def _raw_algebraic(kind, res, mu, clip, fold, refine, **params):
     """The clipped level set in the preset's own coordinates."""
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)
     verts, tris = _adaptive().contour(
         field, (-r, -r, -r), (r, r, r), (res, res, res),
-        depth=max(0, int(refine)))
+        depth=max(0, int(refine)), thin=THIN_REMESH)
     if shape == 'BALL' and len(tris):
         verts, tris = _singular().clip_to_ball(verts, tris, r, field)
     return verts, tris
@@ -2755,7 +2765,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=8)
+@_geom_cache.memoise(version=9)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves, **params):
     sp_mod = _singular()
