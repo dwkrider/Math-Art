@@ -2636,6 +2636,20 @@ def spec_word_assemble(key, P):
         V = np.concatenate(Vs, 0)
         Q = np.concatenate(Qs, 0)
         span = float(np.max(V.max(0) - V.min(0))) or 1.0
+        # The seam weld first: copies meet only along the patch border,
+        # and the projected border arcs are exact images of each other,
+        # so a distance weld of the border alone at 1e-7 of the span
+        # joins every seam without touching the graded corners.  Kept
+        # only when it is one clean sheet; otherwise the ladder below
+        # runs exactly as before.
+        border = np.zeros(Pp.shape[:2], dtype=bool)
+        border[0, :] = border[-1, :] = True
+        border[:, 0] = border[:, -1] = True
+        Vw, Qw = _seam_weld(V, Q, np.tile(border.ravel(), len(mats)),
+                            1e-7 * span)
+        if _assembly_ok(Vw, Qw) and _clean_sheet(Vw, Qw):
+            best = (Vw, np.asarray(Qw), len(mats), word)
+            break
         # A spec whose declared weld is FINER than the ladder's first
         # rung gets it tried first.  rPD needs that: its graded rows
         # hug the walls so closely that 1e-5 stitches copies to their
@@ -4026,7 +4040,13 @@ def _array_cell(V, Q, basis, counts):
     Vb = np.concatenate(Vs, 0)
     Qb = np.concatenate(Qs, 0)
     span = float(np.max(Vb.max(0) - Vb.min(0))) or 1.0
-    Vw, Qw = _weld(Vb, Qb, 1e-7 * span)
+    # Cells meet only along their open boundary, so only that is welded,
+    # by true distance (`_seam_weld`): rounding to a grid can leave two
+    # coincident seam points either side of a grid line.
+    Vw, Qw = _seam_weld(Vb, Qb, np.tile(_open_vertices(Q, len(V)), ncopy),
+                        1e-7 * span)
+    if not _clean_sheet(Vw, Qw):
+        Vw, Qw = _weld(Vb, Qb, 1e-7 * span)
     if len(Vw) >= ncopy * len(V):        # nothing welded: refuse
         return V, Q
     par = list(range(len(Vw)))
@@ -4071,7 +4091,10 @@ def _array_cell(V, Q, basis, counts):
 # region tilings, and a cell whose snapped patch will not tile falls
 # back to its recorded loop; blocks written by the version-10 code may
 # differ.
-@_geom_cache.memoise(version=11, extra=_spec_state)
+# version 12: word-assembled cells and their arrays weld the seams by
+# distance (`_seam_weld`) instead of by rounding, which left F-RD's
+# cell in 9-33 pieces.
+@_geom_cache.memoise(version=12, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
@@ -4329,6 +4352,96 @@ def _assemble(P, maxlen=8, gens=None, lattice=None):
     V = np.concatenate(Vs, axis=0)
     Q = np.concatenate(Qs, axis=0)
     return V, Q, B
+
+
+def _seam_weld(V, Q, mask, tol):
+    """Weld only the vertices flagged in `mask`, by true distance.
+
+    `_weld` rounds every vertex to a tol-grid, which has two failure
+    modes that no single tolerance escapes on a graded patch: two
+    coincident points straddling a grid line stay apart (an open seam,
+    and the cell falls into pieces), while a grid coarse enough to make
+    that rare also merges the singular corners' clustered nodes (over-
+    shared edges).  F-RD meets both at every rung of the ladder -- 9 to
+    33 pieces between n = 40 and 121.  Copies of a patch can only meet
+    along the patch BORDER, so the interior is left alone and the border
+    is joined pairwise within `tol` (a sort-and-sweep, numpy only), then
+    closed transitively.
+    """
+    V = np.asarray(V, dtype=float)
+    Q = np.asarray(Q)
+    idx = np.nonzero(mask)[0]
+    lab = np.arange(len(V))
+    if len(idx) > 1:
+        o = np.argsort(V[idx, 0], kind='stable')
+        ids = idx[o]
+        Ps = V[ids]
+        A, Bv = [], []
+        k = 1
+        while k < len(ids):
+            d = Ps[k:] - Ps[:-k]
+            near = d[:, 0] <= tol
+            if not near.any():
+                break
+            close = near & (np.einsum('ij,ij->i', d, d) <= tol * tol)
+            if close.any():
+                A.append(ids[:-k][close])
+                Bv.append(ids[k:][close])
+            k += 1
+        if A:
+            a = np.concatenate(A)
+            b = np.concatenate(Bv)
+            while True:
+                m = np.minimum(lab[a], lab[b])
+                if np.array_equal(lab[a], m) and np.array_equal(lab[b], m):
+                    break
+                np.minimum.at(lab, a, m)
+                np.minimum.at(lab, b, m)
+                lab = lab[lab]
+    _, first, inv = np.unique(lab, return_index=True, return_inverse=True)
+    Vw = V[first]
+    Qw = inv[Q]
+    good = ((Qw[:, 0] != Qw[:, 1]) & (Qw[:, 1] != Qw[:, 2])
+            & (Qw[:, 2] != Qw[:, 3]) & (Qw[:, 3] != Qw[:, 0]))
+    return Vw, Qw[good]
+
+
+def _open_vertices(Q, nv):
+    """Mask of the vertices on edges used by exactly one face."""
+    Q = np.asarray(Q)
+    a = Q
+    b = np.roll(Q, -1, axis=1)
+    e = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=-1)
+    e = e.reshape(-1, 2)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    mask = np.zeros(nv, dtype=bool)
+    mask[u[cnt == 1].ravel()] = True
+    return mask
+
+
+def _clean_sheet(V, Q):
+    """No over-shared edge, and one piece through shared vertices."""
+    Q = np.asarray(Q)
+    if not len(Q):
+        return False
+    a = Q
+    b = np.roll(Q, -1, axis=1)
+    e = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=-1)
+    _u, cnt = np.unique(e.reshape(-1, 2), axis=0, return_counts=True)
+    if (cnt > 2).any():
+        return False
+    lab = np.arange(len(V))
+    s = Q[:, 0]
+    while True:
+        m = lab[Q].min(axis=1)
+        new = lab.copy()
+        for c in range(Q.shape[1]):
+            np.minimum.at(new, Q[:, c], m)
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    return len(np.unique(lab[s])) == 1
 
 
 def _weld(V, Q, tol):
