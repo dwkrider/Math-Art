@@ -3531,6 +3531,73 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
                        itertools.product(range(cu), range(cv), range(cw))])
         return got
 
+    def region_block(lat):
+        """Every copy of the PATCH whose centroid lies in the block.
+
+        The routes above translate the ASSEMBLED cell, which only works
+        when the datafile's display word builds a whole translation unit.
+        Several do not: Brakke's Hexplane 1 and 2 and Lord-Mackay P3a
+        cells have pure translations along x, y and z, but every
+        translated copy lands apart from the cell -- the word builds half
+        a unit and the other half lives under elements the word never
+        reaches -- and Disphenoid 67's box of touching translates will
+        not weld.  So stop translating the cell and ask the group
+        directly for the surface inside the block: the cell's own box,
+        widened by the requested lattice sites, filled with every image
+        of the fundamental patch centred in it.  Copies of a patch of an
+        embedded surface cannot overlap, so whatever the word missed is
+        supplied by the elements that carry it, and the result is gated
+        like every other route.
+        """
+        lo, hi = pts.min(0), pts.max(0)
+        sites = np.asarray([lat.T @ np.array(ijk, float) for ijk in
+                            itertools.product(range(cu), range(cv),
+                                              range(cw))])
+        rlo, rhi = lo + sites.min(0), hi + sites.max(0)
+        need = float(np.linalg.norm(rhi - rlo)) + span
+        elems = (walked['elements'] if walked.get('tmax', 0.0) >= need
+                 else _group_elements(lets, tmax=need))
+        pc = Vp.mean(0)
+        eps = 1e-6 * span
+        E = np.asarray(elems, dtype=float)                 # (n, 4, 4)
+        Ms = np.asarray(mats, dtype=float)                 # (m, 4, 4)
+        mp = np.einsum('mij,j->mi', Ms[:, :3, :3], pc) + Ms[:, :3, 3]
+        q = (np.einsum('nij,mj->nmi', E[:, :3, :3], mp)
+             + E[:, None, :3, 3])                          # (n, m, 3)
+        inside = np.all((q >= rlo - eps) & (q < rhi - eps), axis=2)
+        # the cell's own copies first, so the sheet holding them is the
+        # one the first faces of the assembly belong to
+        placed = list(mats) + [E[a] @ Ms[b]
+                               for a, b in zip(*np.nonzero(inside))]
+        placed = dedupe_placements(Vp, placed)
+        # the region overhangs the lattice box by a cell's bulge on
+        # every side, so it holds more copies than the box's own count
+        if len(placed) > 2 * max_placements:
+            return None
+        got = assemble(placed)
+        if got is not None:
+            return got
+        # The letters can generate MORE than the surface's own group:
+        # an element that carries the surface onto a parallel companion
+        # sheet (Hexplane 1 and 2 -- every unit translate of their cell
+        # lands apart from it for exactly this reason).  The region then
+        # holds two interleaved sheets, cleanly, and the one that holds
+        # the cell is the surface.  Kept only if it is clean and larger
+        # than the cell it started from.
+        for t in (base, 2.0 * base, 5.0 * base):
+            W, wf = assemble_orbit(Vp, faces, placed, t)
+            dup, over, comps = _orbit_defects(W, wf)
+            if dup or over:
+                continue
+            if comps == 1:
+                return None
+            W2, wf2 = _component_with(W, wf, wf[0][0])
+            if len(wf2) < 1.5 * len(faces) * len(mats):
+                return None
+            if fe_orbit_ok(W2, wf2):
+                return W2, wf2
+        return None
+
     # The world axes first -- with the bbox extents as the length
     # scale, exactly the historical search, which is the right frame
     # for every axis-aligned lattice in the catalog.  Only when that
@@ -3553,7 +3620,10 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
             cands = cands_within(reach2 + 2.0 * span)
         steps = gate_steps(lat, cands)
         if steps is None:
-            return sublattice_block(lat)
+            got = sublattice_block(lat)
+            if got is None:
+                got = region_block(lat)
+            return got
     # cell (i, j, k) sits at i*s1 + j*s2 + k*s3; the element laying it
     # is any candidate whose displacement is that integer combination.
     try:
@@ -4244,6 +4314,30 @@ def conjugate_tile(V, quads, arc_planes, spec, depth=2, tol=1e-5):
             faces.append(g[::-1] if flip else g)
     W, wf = _weld_points(pts, faces, tol)
     return W, wf, len(keep)
+
+
+def _component_with(W, wf, seed):
+    """The faces vertex-connected to vertex `seed`, re-indexed compactly."""
+    parent = list(range(len(W)))
+
+    def _find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for f in wf:
+        r0 = _find(f[0])
+        for v in f[1:]:
+            r1 = _find(v)
+            if r0 != r1:
+                parent[r1] = r0
+    root = _find(seed)
+    keep = [f for f in wf if _find(f[0]) == root]
+    used = sorted({v for f in keep for v in f})
+    remap = {v: i for i, v in enumerate(used)}
+    W = np.asarray(W, dtype=float)
+    return W[used], [tuple(remap[v] for v in f) for f in keep]
 
 
 def _orbit_defects(W, wf):
