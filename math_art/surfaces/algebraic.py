@@ -2346,14 +2346,18 @@ def _clip_of(kind, clip=0.0, **params):
 THIN_REMESH = 4
 
 
-@_geom_cache.memoise(version=5)
-def _raw_algebraic(kind, res, mu, clip, fold, refine, **params):
-    """The clipped level set in the preset's own coordinates."""
+@_geom_cache.memoise(version=6)
+def _raw_algebraic(kind, res, mu, clip, fold, refine, thin_layers=True,
+                   **params):
+    """The clipped level set in the preset's own coordinates.
+    `thin_layers` runs the extractor's thin-layer pass (THIN_REMESH);
+    off, meshing is faster but misses sheets closer than a cell."""
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)
     verts, tris = _adaptive().contour(
         field, (-r, -r, -r), (r, r, r), (res, res, res),
-        depth=max(0, int(refine)), thin=THIN_REMESH)
+        depth=max(0, int(refine)),
+        thin=THIN_REMESH if thin_layers else 0)
     if shape == 'BALL' and len(tris):
         verts, tris = _singular().clip_to_ball(verts, tris, r, field)
     return verts, tris
@@ -2372,7 +2376,8 @@ def _fit_cube(verts):
 
 
 def build_algebraic(kind, res, mu=1.3, clip=0.0, scale=1.0, fold=3,
-                    refine=1, **params):
+                    refine=1, thin_layers=True, with_normals=False,
+                    **params):
     """Mesh the zero level set of a preset. Returns (verts, tris).
 
     `res` is the BASE sample grid, deciding what gets FOUND; `refine`
@@ -2390,11 +2395,49 @@ def build_algebraic(kind, res, mu=1.3, clip=0.0, scale=1.0, fold=3,
     rim vertex is solved onto F = 0 and |x| = r together, so the rim is
     the true intersection curve, as in Bertini_real's sphere curve
     (an earlier centroid cull left a sawtooth of whole triangles).
-    `fold` is the monkey-saddle fold count n (MONKEY preset only)."""
+    `fold` is the monkey-saddle fold count n (MONKEY preset only).
+    `thin_layers` also meshes sheets closer together than a cell (see
+    adaptive_iso's thin pass), at some cost in speed.  With
+    `with_normals` a third array is returned: `surface_normals`."""
     verts, tris = _raw_algebraic(kind, res, mu, clip, fold, refine,
-                                 **params)
+                                 bool(thin_layers), **params)
+    N = (surface_normals(_field_of(kind, mu, fold, **params), verts)
+         if with_normals else None)
     verts, _c, _f = _fit_cube(verts)
+    if with_normals:
+        return verts * scale, tris, N
     return verts * scale, tris
+
+
+def surface_normals(field, V):
+    """Unit normals of the level set at mesh vertices V (preset frame):
+    the direction of grad F, which the extractor's triangle winding
+    follows, so they agree with the faces.  Exact rather than averaged
+    from the triangles: at a node every face meeting the apex averages
+    two nappes of a cone into nonsense that smears across the fan, and
+    near a node the triangles are slivers whose normals scatter.  A
+    vertex where the gradient vanishes (a node's apex, where there is
+    no one normal) gets the zero vector, meaning "use the face's".
+    Uniform scaling and translation (the fit to the 2 m cube) leave the
+    directions unchanged."""
+    V = np.asarray(V, float).reshape(-1, 3)
+    if not len(V):
+        return np.zeros((0, 3))
+    h = 1e-6 * max(1.0, float(np.abs(V).max()))
+    E = np.eye(3)
+    G = np.empty_like(V)
+    with np.errstate(all='ignore'):
+        for a in range(3):
+            fp = np.asarray(field(*(V + h * E[a]).T), float)
+            fm = np.asarray(field(*(V - h * E[a]).T), float)
+            G[:, a] = (fp - fm) / (2.0 * h)
+        n = np.linalg.norm(G, axis=1)
+        ok = np.isfinite(n) & (n > 0.0)
+        if ok.any():
+            ok &= n > 1e-9 * float(np.median(n[ok]))
+        N = np.zeros_like(V)
+        N[ok] = G[ok] / n[ok, None]
+    return N
 
 
 # Singular-point type codes, as stored by `singular_analysis`.
@@ -2711,7 +2754,8 @@ def _in_region(P, shape, r, margin=0.0):
 def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
                              fold=3, refine=1, exact_nodes=True,
                              check_pieces=False, with_pieces=True,
-                             with_curves=True, **params):
+                             with_curves=True, thin_layers=True,
+                             **params):
     """`build_algebraic` plus everything the singular-point engine adds.
 
     Returns a dict, all geometry in the same fitted, scaled frame as the
@@ -2734,20 +2778,26 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
                          baked, else found along the coordinate axes
       missing            (M,3) points of pieces the mesh does not contain
                          (only with `check_pieces`, BALL presets)
+      normals            (N,3) unit surface normals at the verts
+                         (`surface_normals`); zero at a node's apex
       info               dict: degree, paths, stalled, supported,
                          pieces_checked, witness_stalled
+    `thin_layers` also meshes sheets closer together than a cell.
     """
     (V, T, P, codes, apex, ncurve, lab, cls, open_, real_curves,
      missing, info) = _analysed_core(kind, res, mu, clip, fold, refine,
                                      bool(exact_nodes), bool(check_pieces),
                                      bool(with_pieces), bool(with_curves),
-                                     **params)
+                                     bool(thin_layers), **params)
     types = [SINGULAR_TYPES[int(c)] for c in codes]
+    N = surface_normals(_field_of(kind, mu, fold, **params), V)
+    ap = np.asarray(apex, np.int64)
+    N[ap[ap >= 0]] = 0.0            # an apex has no single normal
     V, c, f = _fit_cube(V)
     s = float(scale)
     tf = lambda X: (np.asarray(X, float).reshape(-1, 3) - c) * f * s
     return {
-        'verts': V * s, 'tris': T,
+        'verts': V * s, 'tris': T, 'normals': N,
         'singular': tf(P), 'singular_types': types,
         'apex': [int(a) for a in apex],
         'singular_curves': int(ncurve),
@@ -2765,13 +2815,15 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 # The analysed mesh in the preset's own frame, as a tuple of arrays so
 # the geometry cache can keep it on disk: a repeat of the same surface
 # and settings, in this session or a later one, is a load, not a solve.
-@_geom_cache.memoise(version=9)
+@_geom_cache.memoise(version=10)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
-                   check_pieces, with_pieces, with_curves, **params):
+                   check_pieces, with_pieces, with_curves,
+                   thin_layers=True, **params):
     sp_mod = _singular()
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)
-    V, T = _raw_algebraic(kind, res, mu, clip, fold, refine, **params)
+    V, T = _raw_algebraic(kind, res, mu, clip, fold, refine,
+                          bool(thin_layers), **params)
     P, codes, curve_pts, info = singular_analysis(kind, mu, fold,
                                                   **params)
     inside = _in_region(P, shape, r, margin=1e-6)

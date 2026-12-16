@@ -242,6 +242,33 @@ if _IN_BLENDER:
         context.view_layer.objects.active = obj
         return obj
 
+    def _set_surface_normals(me, normals):
+        """Shade with the surface's exact normals (grad F) instead of the
+        ones Blender averages from the triangles, which at a node mix
+        the two nappes of the cone into a dark smear across its fan.
+        Corners whose vertex has no normal (a node's apex: zero vector)
+        take their own face's.  Skipped if the mesh no longer matches
+        the vertex list (validation dropped something)."""
+        N = np.asarray(normals, dtype=np.float64)
+        if N.ndim != 2 or len(N) != len(me.vertices) or not len(N):
+            return
+        nl = len(me.loops)
+        vi = np.empty(nl, dtype=np.int32)
+        me.loops.foreach_get('vertex_index', vi)
+        L = N[vi]
+        bad = ~np.any(L != 0.0, axis=1)
+        if bad.any():
+            pn = np.empty(3 * len(me.polygons))
+            me.polygons.foreach_get('normal', pn)
+            pn = pn.reshape(-1, 3)
+            ls = np.empty(len(me.polygons), dtype=np.int32)
+            me.polygons.foreach_get('loop_start', ls)
+            tot = np.empty(len(me.polygons), dtype=np.int32)
+            me.polygons.foreach_get('loop_total', tot)
+            poly_of = np.repeat(np.arange(len(me.polygons)), tot)
+            L[bad] = pn[poly_of[bad]]
+        me.normals_split_custom_set(L)
+
     def _principled(name, rgb, metallic=0.0, roughness=0.5):
         mat = bpy.data.materials.new(name)
         mat.diffuse_color = (*rgb, 1.0)
@@ -399,6 +426,15 @@ if _IN_BLENDER:
                         "grows with surface area, not volume. Nodes "
                         "and cusps sharpen accordingly; triangle "
                         "count roughly quadruples per step")
+        thin_layers: BoolProperty(
+            name="Thin Layers", default=True,
+            description="Also mesh sheets that run closer together "
+                        "than a sampling cell, which the plain sampling "
+                        "cannot see -- such as between the flat nodes of "
+                        "the van Straten octics, where whole patches "
+                        "otherwise go missing. Off meshes faster, "
+                        "typically one and a half to two and a half "
+                        "times")
         scale: FloatProperty(
             name="Scale", default=1.0, min=0.01, max=100.0,
             description="Overall size of the result")
@@ -615,7 +651,8 @@ if _IN_BLENDER:
                                      or self.coloring != 'NONE'),
                         check_pieces=self.check_pieces,
                         with_pieces=self.coloring != 'NONE',
-                        with_curves=self.real_curves, **extra)
+                        with_curves=self.real_curves,
+                        thin_layers=self.thin_layers, **extra)
                 except Exception as exc:          # pragma: no cover
                     # the analysis is an enhancement; never lose the
                     # surface itself to it
@@ -625,17 +662,21 @@ if _IN_BLENDER:
                     res = None
             if res is not None:
                 verts, tris = res['verts'], res['tris']
+                normals = res['normals']
             else:
-                verts, tris = build_algebraic(
+                verts, tris, normals = build_algebraic(
                     key, self.resolution, mu=self.mu,
                     clip=self.clip, scale=self.scale, fold=self.fold,
-                    refine=self.refine, **extra)
+                    refine=self.refine, thin_layers=self.thin_layers,
+                    with_normals=True, **extra)
             if len(tris) == 0:
                 self.report({'ERROR'}, "Empty level set")
                 return {'CANCELLED'}
             obj = _new_object(context, label, verts, tris,
                               smooth=self.smooth)
             me = obj.data
+            if self.smooth:
+                _set_surface_normals(me, normals)
             notes = []
             sing = None
             if res is not None:
@@ -790,6 +831,7 @@ if _IN_BLENDER:
                 row.label(text=eq)
             lay.prop(self, 'resolution')
             lay.prop(self, 'refine')
+            lay.prop(self, 'thin_layers')
             # exactly the parameters this preset declares, under the
             # names its own family gives them
             for attr, lab, _k, _d, _lo, _hi, _dsc in preset_params(
