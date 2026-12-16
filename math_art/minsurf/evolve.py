@@ -636,7 +636,7 @@ def build_web(fe):
 def _parse_gg(body):
     """The `gg` recipe as a list of ops, or None if something in it is
     beyond the port.  Ops: ('g', n), ('r',), ('u',), ('V',), ('U',),
-    ('hessian',), ('refine', predicate-source).
+    ('hessian',), ('cg', on), ('refine', predicate-source).
     """
     src = re.sub(r'//[^\n]*', '', body)
     ops = []
@@ -653,6 +653,16 @@ def _parse_gg(body):
             continue
         if s in ('r', 'u', 'V', 'U', 'hessian'):
             ops.append((s,))
+            continue
+        # `conj_grad` / `conj_grad on` switch conjugate gradient ON
+        # (Evolver starts with it off); `U` is the toggle.  The
+        # disphenoid recipes say it bare, and refusing the statement
+        # threw away the whole warm start: their corner then stalled
+        # 0.1 short of Evolver's and the framed adjoint missed its
+        # mirror planes by 30%.
+        m = re.fullmatch(r'conj_grad(?:\s+(on|off))?', s)
+        if m:
+            ops.append(('cg', m.group(1) != 'off'))
             continue
         m = re.fullmatch(r'refine\s+edge\s+where\s+(.+)', s, re.S)
         if m:
@@ -749,6 +759,10 @@ def gg_presolve(fe, hessian_g=30, max_tris=40000):
         elif op[0] == 'U':
             web.conj_grad = not web.conj_grad
             web.reset_cg()
+        elif op[0] == 'cg':
+            if web.conj_grad != op[1]:
+                web.conj_grad = op[1]
+                web.reset_cg()
         elif op[0] == 'hessian':
             # substituted: see the header note
             keep = web.conj_grad

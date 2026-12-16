@@ -2577,11 +2577,29 @@ def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
             vec, off = planes[n]
             pen = max(pen, abs(off - want)
                       / float(np.linalg.norm(vec)) / span)
-        if best is None or (resid + pen) < (best[0] + best[1]):
-            best = (resid, pen, W, econ, env, planes)
+        # When the residual and the penalty cannot tell the signs apart
+        # -- every disphenoid: its frame DIVIDES by the largest measured
+        # offset, which maps either sign onto the same planes -- the
+        # datafile still says which is meant.  Brakke formulates those
+        # offsets "so right hand sides should be positive" and scales by
+        # their maximum; under the wrong sign that maximum comes out
+        # negative, the scale is that of the SMALLEST offset, and the
+        # patch was baked 5-40% too large.  So a frame that divided by a
+        # negative `max...` loses the tie.
+        neg_max = any(k.startswith('max') and isinstance(v, (int, float))
+                      and float(v) < 0.0 for k, v in env.items())
+        score = (resid + pen, neg_max)
+        if best is None:
+            better = True
+        elif abs(score[0] - best[6][0]) <= 1e-6:
+            better = score[1] < best[6][1]
+        else:
+            better = score[0] < best[6][0]
+        if better:
+            best = (resid, pen, W, econ, env, planes, score)
     if best is None:
         return None
-    resid, _pen, W, econ, env, planes = best
+    resid, _pen, W, econ, env, planes, _score = best
 
     # Snap each named offset to the value the datafile's own `gogo`
     # assigns after `frame` -- and ONLY those.  The starfish files all
@@ -2603,6 +2621,23 @@ def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
                           r'(?:[eE][-+]?\d+)?)\s*[;\n]',
                           fe.command('gogo') or ''):
         gogo_sets[_m.group(1)] = float(_m.group(2))
+    # The same instruction written as a loop.  Disphenoid 55's gogo calls
+    # `kill`, which steps every `rhsN` toward their maximum (`if (maxrhs
+    # - rhs2 < delta) then rhs2 := maxrhs else rhs2 += delta`) and
+    # repolishes, i.e. it equalises them all at the largest -- 1, once
+    # `frame` has divided by it.  Left at the measured offsets the five
+    # arcs sat up to 6% inside the mirrors their generators reflect in.
+    for _call in re.findall(r'\b([A-Za-z_]\w*)\s*;', fe.command('gogo') or ''):
+        body = fe.command(_call)
+        if not body:
+            continue
+        names = [n for n in re.findall(r'\b(\w+)\s*:=\s*(\w+)\b', body)
+                 if n[1] == 'maxrhs' and n[0] in env]
+        if not names:
+            continue
+        top = max(float(env[n]) for n, _x in names)
+        for n, _x in names:
+            gogo_sets.setdefault(n, top)
     span = float(np.max(W.max(0) - W.min(0))) or 1.0
     for n in sorted(planes):
         # The offset NAME has to come from the raw constraint text:
