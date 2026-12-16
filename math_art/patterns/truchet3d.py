@@ -84,29 +84,103 @@ def octant_tile(res=16):
     keep = [list(q) for q in Q if np.all(V[list(q)].mean(axis=0) > 0)]
     used = sorted({i for q in keep for i in q})
     remap = {old: new for new, old in enumerate(used)}
-    tile = (V[used].copy(), [[remap[i] for i in q] for q in keep])
+    F = pad_faces([[remap[i] for i in q] for q in keep])
+    tile = (V[used].copy(), orient_faces(F))
     _TILES[res] = tile
     return tile
+
+
+def pad_faces(faces):
+    """Faces of 3 or 4 vertices as one (n, 4) int array; a triangle
+    repeats its last vertex, which `polygons` and `face_loops` drop."""
+    out = np.empty((len(faces), 4), dtype=np.int64)
+    for k, f in enumerate(faces):
+        out[k] = (list(f) + [f[-1]])[:4] if len(f) == 3 else f
+    return out
+
+
+def _distinct(F):
+    """(n, 4) mask of each padded face's corners that differ from the one
+    before them, cyclically -- the polygon's real vertices."""
+    F = np.asarray(F)
+    return F != np.roll(F, 1, axis=1)
+
+
+def polygons(F):
+    """Padded faces back to vertex lists (degenerate ones dropped)."""
+    keep = _distinct(F)
+    return [list(f[k]) for f, k in zip(np.asarray(F), keep) if k.sum() >= 3]
+
+
+def face_loops(F):
+    """Padded faces as Blender's flat arrays: (loop vertex indices,
+    loop_start, loop_total).  Faces must already be non-degenerate."""
+    keep = _distinct(F)
+    total = keep.sum(axis=1)
+    start = np.concatenate([[0], np.cumsum(total)[:-1]])
+    return np.asarray(F)[keep], start, total
+
+
+def _edges(F):
+    """Every (a, b) side of every padded face, in winding order,
+    degenerate sides left out; with the face index of each."""
+    F = np.asarray(F)
+    nxt = np.roll(F, -1, axis=1)
+    ok = F != nxt
+    rows = np.nonzero(ok)[0]
+    return F[ok], nxt[ok], rows
+
+
+def orient_faces(F):
+    """Flip faces so neighbours wind consistently (a shared side runs
+    opposite ways in the two faces), one connected piece at a time."""
+    F = np.array(F)
+    a, b, rows = _edges(F)
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    nbr = {}
+    for e0, e1, r, fwd in zip(lo.tolist(), hi.tolist(), rows.tolist(),
+                              (a < b).tolist()):
+        nbr.setdefault((e0, e1), []).append((r, fwd))
+    adj = [[] for _ in range(len(F))]
+    for pair in nbr.values():
+        if len(pair) == 2:
+            (r, f), (q, g) = pair
+            adj[r].append((q, f == g))      # same direction -> must flip
+            adj[q].append((r, f == g))
+    flip = np.zeros(len(F), dtype=bool)
+    seen = np.zeros(len(F), dtype=bool)
+    for root in range(len(F)):
+        if seen[root]:
+            continue
+        seen[root] = True
+        stack = [root]
+        while stack:
+            r = stack.pop()
+            for q, same in adj[r]:
+                if seen[q]:
+                    continue
+                seen[q] = True
+                flip[q] = flip[r] ^ same
+                stack.append(q)
+    F[flip] = F[flip][:, ::-1]
+    return F
 
 
 def face_boundary(V, faces, tol=1e-7):
     """{(axis, side): array of boundary edges (i, j)} -- the surface's
     trace on each face of the unit cube."""
-    count = {}
-    for f in faces:
-        for i in range(len(f)):
-            a, b = f[i], f[(i + 1) % len(f)]
-            e = (min(a, b), max(a, b))
-            count[e] = count.get(e, 0) + 1
-    out = {(a, s): [] for a in range(3) for s in (0, 1)}
-    for (i, j), c in count.items():
-        if c != 1:
-            continue
-        for a in range(3):
-            for s in (0, 1):
-                if abs(V[i, a] - s) < tol and abs(V[j, a] - s) < tol:
-                    out[(a, s)].append((i, j))
-    return {k: np.array(v, int).reshape(-1, 2) for k, v in out.items()}
+    a, b, _rows = _edges(pad_faces(faces) if not isinstance(faces, np.ndarray)
+                         else faces)
+    e = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=1)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    free = u[cnt == 1]
+    out = {}
+    for ax in range(3):
+        for sd in (0, 1):
+            on = (np.abs(V[free[:, 0], ax] - sd) < tol) & \
+                 (np.abs(V[free[:, 1], ax] - sd) < tol)
+            out[(ax, sd)] = free[on].reshape(-1, 2)
+    return out
 
 
 def orientations(words):
@@ -165,7 +239,10 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
     cells = [(i, j, k) for i in range(n[0]) for j in range(n[1])
              for k in range(n[2])]
     V = np.zeros((len(cells) * nv, 3))
-    faces, cell_of, orient = [], [], []
+    nf = len(TF)
+    faces = np.empty((len(cells) * nf, 4), dtype=np.int64)
+    orient = np.empty(len(cells) * nf, dtype=np.int64)
+    TFr = TF[:, ::-1]
     where = {}
     for c, ijk in enumerate(cells):
         g = np.array([sign[a][ijk[a]] for a in range(3)], float)
@@ -174,15 +251,14 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
             if g[a] < 0:
                 P[:, a] = 1.0 - P[:, a]
         V[c * nv:(c + 1) * nv] = P + np.array(ijk, float)
-        flip = int(np.prod(g)) < 0
-        for f in TF:
-            ff = [c * nv + i for i in f]
-            faces.append(ff[::-1] if flip else ff)
-            cell_of.append(c)
+        # a reflected copy reverses its winding, which keeps the normal
+        # continuous across every join (the tile is oriented once)
+        faces[c * nf:(c + 1) * nf] = (TFr if np.prod(g) < 0 else TF) + c * nv
         # orientation class: g up to the tile's inversion symmetry
         key = tuple(g) if g[0] > 0 else tuple(-g)
-        orient.extend([_CLASS[key]] * len(TF))
+        orient[c * nf:(c + 1) * nf] = _CLASS[key]
         where[ijk] = (c, g)
+    cell_of = np.repeat(np.arange(len(cells)), nf)
 
     def side_data(ijk, a, side):
         """Global boundary vertices and edges of a cell's face at its
@@ -248,10 +324,12 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
             U = V0[rng_]
             plane = V0[idx[0], a]
             t = np.abs(U[:, a] - plane) / falloff
-            w = np.where(t < 1, (1 - t) ** 2 * (1 + 2 * t), 0.0)
-            near = np.argmin(((U[:, None, :] - V0[idx][None]) ** 2)
+            band = np.nonzero(t < 1)[0]          # the only rows that move
+            tb = t[band]
+            w = (1 - tb) ** 2 * (1 + 2 * tb)
+            near = np.argmin(((U[band, None, :] - V0[idx][None]) ** 2)
                              .sum(axis=2), axis=1)
-            disp[rng_] += w[:, None] * d[near]
+            disp[c * nv + band] += w[:, None] * d[near]
         # vertices on a cell face stay on it
         on_face = np.abs(V0 - np.round(V0)) < 1e-7
         disp[on_face] = 0.0
@@ -269,9 +347,12 @@ def block(n=(3, 3, 3), words=None, res=16, snap=True, falloff=0.35):
         groups = {}
         for i in seam_d:
             groups.setdefault(tuple(np.round(V0[i], 6)), []).append(i)
-        key = np.round(V0, 6)
+        # copies of a seam point lie on a cell face, so only those rows
+        # need looking up
         index = {}
-        for i, k in enumerate(map(tuple, key)):
+        cand = np.nonzero(on_face.any(axis=1))[0]
+        for i, k in zip(cand.tolist(),
+                        map(tuple, np.round(V0[cand], 6))):
             if k in groups:
                 index.setdefault(k, []).append(i)
         for k, members in groups.items():
@@ -302,28 +383,32 @@ def _local(E, idx):
 
 def weld(V, faces, decimals=6, keep=None):
     """Merge coincident vertices (mirror seams, and the collapsed ends of
-    translation seams); faces that collapse are dropped.  With `keep`, a
-    per-face list, returns (V, faces, keep) filtered alike."""
-    key = np.round(V, decimals)
-    index = {}
-    remap = np.empty(len(V), int)
-    out = []
-    for i, k in enumerate(map(tuple, key)):
-        if k not in index:
-            index[k] = len(out)
-            out.append(V[i])
-        remap[i] = index[k]
-    F, K = [], []
-    for n, f in enumerate(faces):
-        g = [int(remap[i]) for i in f]
-        g = [v for j, v in enumerate(g) if v != g[j - 1]]
-        if len(g) >= 3:
-            F.append(g)
-            if keep is not None:
-                K.append(keep[n])
+    translation seams); faces that collapse are dropped.  `faces` are
+    padded (n, 4) rows (see pad_faces), returned the same way.  With
+    `keep`, a per-face array, returns (V, faces, keep) filtered alike."""
+    V = np.asarray(V, dtype=float)
+    F = np.asarray(faces) if isinstance(faces, np.ndarray) \
+        else pad_faces(faces)
+    q = np.round(V * 10.0 ** decimals).astype(np.int64)
+    key = np.ascontiguousarray(q).view(
+        np.dtype((np.void, q.dtype.itemsize * 3))).ravel()
+    _u, first, remap = np.unique(key, return_index=True,
+                                 return_inverse=True)
+    remap = remap.ravel()
+    G = remap[F]
+    ok = _distinct(G)
+    size = ok.sum(axis=1)
+    good = size >= 3
+    G, ok, size = G[good], ok[good], size[good]
+    # compact each row's real corners to the front, then pad a triangle
+    order = np.argsort(~ok, axis=1, kind='stable')
+    G = np.take_along_axis(G, order, axis=1)
+    tri = size == 3
+    G[tri, 3] = G[tri, 2]
+    W = V[first]
     if keep is not None:
-        return np.array(out), F, K
-    return np.array(out), F
+        return W, G, np.asarray(keep)[good]
+    return W, G
 
 
 def random_words(n, seed=0, chance=0.5):
@@ -359,7 +444,7 @@ def _selftest():
     if np.linalg.norm(TV[c] - 0.5) > 1e-9:
         raise AssertionError("the tile misses its centre")
     turn = 0.0
-    for f in TF:
+    for f in polygons(TF):
         for k in range(1, len(f) - 1):
             t = (f[0], f[k], f[k + 1])
             if c in t:
@@ -375,7 +460,7 @@ def _selftest():
         raise AssertionError("a cube face carries no trace")
     # watertight inside: every free edge lies on a face of the cube
     count = {}
-    for f in TF:
+    for f in polygons(TF):
         for i in range(len(f)):
             e = (min(f[i], f[(i + 1) % len(f)]), max(f[i], f[(i + 1) % len(f)]))
             count[e] = count.get(e, 0) + 1
@@ -391,6 +476,19 @@ def _selftest():
     W, F = weld(B['V'], B['faces'])
     if len(W) >= len(B['V']):
         raise AssertionError("mirror seams did not weld")
+    # one consistent winding over the whole block (so normals need no
+    # recalculation): every shared side runs opposite ways in its faces
+    a, b, _r = _edges(F)
+    fwd = set(zip(a.tolist(), b.tolist()))
+    if len(fwd) != len(a):
+        raise AssertionError("a side runs the same way in two faces")
+    lone = sum(1 for e in fwd if (e[1], e[0]) not in fwd)
+    lo_, hi_ = W.min(axis=0), W.max(axis=0)
+    onb = np.any((np.abs(W - lo_) < 1e-9) | (np.abs(W - hi_) < 1e-9), axis=1)
+    if any(not (onb[x] and onb[y]) for x, y in fwd if (y, x) not in fwd):
+        raise AssertionError("an open side inside the block")
+    if lone == 0:
+        raise AssertionError("the block has no outer edge")
     # translation joins nearly match -- Brakke measures gaps "of about
     # .02" -- and snapping closes them.  His cell has side 1 (the patch
     # reaches (0, 1/2, 0)); ours is rescaled to side 2, so his figure is

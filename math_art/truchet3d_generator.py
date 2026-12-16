@@ -33,10 +33,11 @@ bl_info = {
 import numpy as np
 
 try:
-    from .patterns.truchet3d import (block, parse_word, random_words,
-                                     weld)
+    from .patterns.truchet3d import (block, face_loops, parse_word,
+                                     polygons, random_words, weld)
 except ImportError:                       # flat import outside the package
-    from patterns.truchet3d import block, parse_word, random_words, weld
+    from patterns.truchet3d import (block, face_loops, parse_word,
+                                    polygons, random_words, weld)
 
 try:
     from . import rim_curve as _rim
@@ -45,7 +46,6 @@ except ImportError:
 
 try:
     import bpy
-    import bmesh
     from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
                            IntProperty, StringProperty)
     _IN_BLENDER = True
@@ -110,13 +110,13 @@ if _IN_BLENDER:
         bl_options = {'REGISTER', 'UNDO'}
 
         cells_x: IntProperty(
-            name="Cubes X", default=3, min=1, max=8,
+            name="Cubes X", default=5, min=1, max=8,
             description="Tiles along X")
         cells_y: IntProperty(
-            name="Cubes Y", default=3, min=1, max=8,
+            name="Cubes Y", default=5, min=1, max=8,
             description="Tiles along Y")
         cells_z: IntProperty(
-            name="Cubes Z", default=3, min=1, max=8,
+            name="Cubes Z", default=5, min=1, max=8,
             description="Tiles along Z")
         arrangement: EnumProperty(
             name="Joins",
@@ -161,6 +161,10 @@ if _IN_BLENDER:
             name="Thickness", default=0.0, min=0.0, max=0.2,
             description="Thicken the surface into a solid shell (0 leaves "
                         "it a surface)")
+        smooth_shading: BoolProperty(
+            name="Smooth Shading", default=True,
+            description="Shade the surface smooth; off shows the mesh "
+                        "facets")
         color_tiles: BoolProperty(
             name="Color by Orientation", default=True,
             description="Give each of the four tile orientations its own "
@@ -179,23 +183,32 @@ if _IN_BLENDER:
                                   self.word_z)
             V, F, orient, info = batwing_mesh(n, words, self.resolution,
                                               self.snap)
+            # bulk arrays rather than from_pydata: at 5 x 5 x 5 the block
+            # is ~900k faces, and per-face Python lists cost seconds
+            loops, start, total = face_loops(F)
             me = bpy.data.meshes.new("Batwing Truchet")
-            me.from_pydata(V.tolist(), [], F)
-            me.validate(clean_customdata=False)
+            me.vertices.add(len(V))
+            me.vertices.foreach_set('co', V.astype(np.float32).ravel())
+            me.loops.add(len(loops))
+            me.loops.foreach_set('vertex_index', loops.astype(np.int32))
+            me.polygons.add(len(start))
+            me.polygons.foreach_set('loop_start', start.astype(np.int32))
+            me.update(calc_edges=True)
             if self.color_tiles:
                 for i, rgb in enumerate(_PALETTE):
                     me.materials.append(_material(f"Batwing Tile {i + 1}",
                                                   rgb))
                 if len(me.polygons) == len(orient):
-                    me.polygons.foreach_set('material_index', orient)
+                    me.polygons.foreach_set(
+                        'material_index', np.asarray(orient, np.int32))
             else:
                 me.materials.append(_material("Batwing", _PALETTE[0]))
-            bm = bmesh.new()
-            bm.from_mesh(me)
-            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-            bm.to_mesh(me)
-            bm.free()
-            me.shade_smooth()
+            # no normal recalculation: the tile is wound consistently once
+            # and every reflected copy reverses, so the block already is
+            if self.smooth_shading:
+                me.shade_smooth()
+            else:
+                me.shade_flat()
             me.update()
             obj = bpy.data.objects.new("Batwing Truchet", me)
             context.collection.objects.link(obj)
@@ -209,10 +222,27 @@ if _IN_BLENDER:
                 # translation seams but leaves them open, so the mesh's
                 # open edge also runs between tiles -- keep the runs that
                 # lie in one of the block's six outer faces
+                # Only the faces touching the outside go to the rim: it
+                # needs their open edges and neighbours, and handing it
+                # the whole block costs seconds for the same answer.
+                mask = outer_faces(V)
+                touch = mask.any(axis=1)[F].any(axis=1)
+                Fs = F[touch]
+                used = np.unique(Fs)
+                sub = np.full(len(V), -1, dtype=np.int64)
+                sub[used] = np.arange(len(used))
+                before = set(obj.children)
                 _rim.add_rim_curve(
-                    context, obj, obj.name, V, F, self.rim_thickness,
-                    self.rim_smooth, self.rim_profile, 'RELAXED',
-                    self.rim_twist, self.rim_reeds, keep=outer_faces(V))
+                    context, obj, obj.name, V[used], polygons(sub[Fs]),
+                    self.rim_thickness, self.rim_smooth, self.rim_profile,
+                    'RELAXED', self.rim_twist, self.rim_reeds,
+                    keep=mask[used])
+                black = _material("Batwing Rim", (0.0, 0.0, 0.0), 0.5)
+                for rim_ob in set(obj.children) - before:
+                    data = getattr(rim_ob, 'data', None)
+                    if data is not None and hasattr(data, 'materials'):
+                        data.materials.clear()
+                        data.materials.append(black)
             for o in context.selected_objects:
                 o.select_set(False)
             obj.select_set(True)
@@ -249,6 +279,7 @@ if _IN_BLENDER:
             col.prop(self, 'resolution')
             col.prop(self, 'snap')
             col.prop(self, 'thickness')
+            col.prop(self, 'smooth_shading')
             col.prop(self, 'color_tiles')
             _rim.draw_rim(lay.column(align=True), self)
 
@@ -291,7 +322,7 @@ def _selftest():
         # It must exist, stay on the outside, and -- where seams are
         # welded (all mirrors) -- be the whole open edge.
         mask = outer_faces(V)
-        raw = _rim.boundary_index_loops(F)
+        raw = _rim.boundary_index_loops(polygons(F))
         kept = _rim.restrict_chains(raw, mask)
         if not kept:
             raise AssertionError(f"{mode}: no outer edge for the rim")
