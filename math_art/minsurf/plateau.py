@@ -343,44 +343,6 @@ def snap_loop_to_symmetry(loop, lets, tol=None):
                 keep[r] = False
     Q = Q[keep]
     cflag = [c for c, k in zip(cflag, keep) if k]
-    # A remnant can run further than that: Schoen's Manta (genus 19)
-    # starts its loop with three samples on the x = 0 mirror that lie
-    # PAST the y + z = 1 mirror -- outside the fundamental domain, the
-    # wrap of the bake's closed resample -- so the loop ran corner ->
-    # out -> back past the corner, a hairpin that every symmetry copy
-    # turned into a spike.  So, at each exact corner, for each mirror
-    # PLANE through it that the adjacent run does not lie on, the run's
-    # leading samples on the far side of that plane (the side its bulk
-    # is not on) are dropped.
-    planes = [(f, Pr) for f, Pr in sets if abs(float(np.trace(Pr)) - 2.0)
-              < 1e-6]
-    keep = np.ones(len(Q), dtype=bool)
-    m_ = len(Q)
-    for q in (q for q, c in enumerate(cflag) if c):
-        for f, Pr in planes:
-            nrm = np.linalg.svd(np.eye(3) - Pr)[2][0]
-            if abs(float(nrm @ (Q[q] - f))) > tol:
-                continue                  # the corner is not on this plane
-            for step in (1, -1):
-                run = [(q + step * t) % m_ for t in range(1, min(16, m_))]
-                run = [r for r in run if not cflag[r]]
-                if not run:
-                    continue
-                s = np.array([float(nrm @ (Q[r] - f)) for r in run])
-                if abs(s[0]) <= tol:
-                    continue              # the run lies on this plane
-                tail = s[min(3, len(s) - 1):]
-                bulk = float(np.sign(np.median(tail)))
-                if bulk == 0.0:
-                    continue
-                for r, sr in zip(run, s):
-                    if sr * bulk < -tol:
-                        keep[r] = False
-                    else:
-                        break
-    if not keep.all():
-        Q = Q[keep]
-        cflag = [c for c, k in zip(cflag, keep) if k]
     return Q, [q for q, c in enumerate(cflag) if c]
 
 
