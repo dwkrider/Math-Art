@@ -4063,7 +4063,11 @@ def _array_cell(V, Q, basis, counts):
 # cell -- kept being served from disk.
 # version 9: undeclared wall offsets come from the converged wall probes
 # instead of the patch median (`spec_declared_elements`).
-@_geom_cache.memoise(version=9, extra=_spec_state)
+# version 10: the group tiler's gates count components through shared
+# edges, not shared points (plateau `_orbit_defects`, strict), so a
+# block of cells touching only at their corners -- R-II's four-block
+# cross -- is no longer accepted.
+@_geom_cache.memoise(version=10, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
