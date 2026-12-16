@@ -633,18 +633,27 @@ def build_web(fe):
     return web
 
 
-def _parse_gg(body):
+def _parse_gg(body, commands=None, _depth=0):
     """The `gg` recipe as a list of ops, or None if something in it is
     beyond the port.  Ops: ('g', n), ('r',), ('u',), ('V',), ('U',),
     ('hessian',), ('cg', on), ('refine', predicate-source).
+
+    `commands` looks up the datafile's own named commands, which a
+    recipe may call: Schoen's Manta calls `border`, its refinement of
+    the narrow triangles along the free arc.
     """
-    src = re.sub(r'//[^\n]*', '', body)
+    if _depth > 8:
+        return None
+    src = re.sub(r'//[^\n]*', '', body).strip()
+    if src.startswith('{') and src.endswith('}'):
+        src = src[1:-1]
     ops = []
     for stmt in src.split(';'):
         s = stmt.strip()
         if not s:
             continue
-        m = re.fullmatch(r'g\s+(\d+)', s)
+        # `g 5` and `g5` are the same command to Evolver
+        m = re.fullmatch(r'g\s*(\d+)', s)
         if m:
             ops.append(('g', int(m.group(1))))
             continue
@@ -664,9 +673,24 @@ def _parse_gg(body):
         if m:
             ops.append(('cg', m.group(1) != 'off'))
             continue
-        m = re.fullmatch(r'refine\s+edge\s+where\s+(.+)', s, re.S)
+        # `refine edge where ...`, or with an element alias,
+        # `refine edge ee where ee.length > ...`; the alias is dropped
+        m = re.fullmatch(r'refine\s+edges?\s+(?:([A-Za-z_]\w*)\s+)?where'
+                         r'\s+(.+)', s, re.S)
         if m:
-            ops.append(('refine', m.group(1).strip()))
+            cond = m.group(2).strip()
+            if m.group(1):
+                cond = re.sub(r'\b%s\.' % re.escape(m.group(1)), '', cond)
+            ops.append(('refine', cond))
+            continue
+        # a call to one of the datafile's own commands
+        sub = (commands(s) if commands is not None
+               and re.fullmatch(r'[A-Za-z_]\w*', s) else None)
+        if sub:
+            sub = _parse_gg(sub, commands, _depth + 1)
+            if sub is None:
+                return None
+            ops.extend(sub)
             continue
         return None
     return ops
@@ -704,6 +728,23 @@ def _edge_predicate(web, cond):
             x = float(m.group(1))
             return lambda key: float(np.linalg.norm(
                 web.V[key[0]] - web.V[key[1]])) > x
+        # `facet[1].area < length^2/K`: the edge's first facet is thin
+        # for its length (the Manta's `border` -- "to refine edges on
+        # border with narrow triangles")
+        m = re.fullmatch(r'\(?\s*facet\[1\]\.area\s*<\s*length\s*\^\s*2'
+                         r'\s*/\s*([0-9.eE+-]+)\s*\)?', term)
+        if m:
+            k = float(m.group(1))
+
+            def thin(key, _k=k):
+                ts = et.get(key, ())
+                if not ts:
+                    return False
+                a, b, c = (web.V[i] for i in web.tris[ts[0]])
+                area = 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+                ln = float(np.linalg.norm(web.V[key[0]] - web.V[key[1]]))
+                return area < ln * ln / _k
+            return thin
         if term in ('not no_refine', '(not no_refine)'):
             return lambda key: True
         # bare `fixed`: the datafile's FIXED edges (Disphenoid 51 and 67
@@ -745,7 +786,7 @@ def gg_presolve(fe, hessian_g=30, max_tris=40000):
     body = fe.command('gg')
     if body is None:
         return None
-    ops = _parse_gg(body)
+    ops = _parse_gg(body, fe.command)
     if ops is None:
         return None
     web = build_web(fe)
