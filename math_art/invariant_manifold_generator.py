@@ -164,6 +164,10 @@ except ImportError:  # flat import outside the package
 # ==========================================================================
 
 try:
+    from . import fast_mesh as _fm
+except ImportError:  # flat import outside the package
+    import fast_mesh as _fm
+try:
     import bpy
     from bpy.props import (IntProperty, FloatProperty, EnumProperty,
                            BoolProperty)
@@ -238,12 +242,13 @@ if _IN_BLENDER:
         self.p1, self.p2, self.p3 = SYSTEMS[self.system][4]
 
     def _new_object(context, name, verts, faces, smooth=True):
-        me = bpy.data.meshes.new(name)
-        me.from_pydata([tuple(v) for v in np.asarray(verts)], [],
-                       [tuple(int(i) for i in f) for f in faces])
+        # bulk arrays, not from_pydata's per-face tuples (see fast_mesh)
+        me = _fm.new_mesh(name, verts, faces)
         me.validate(clean_customdata=True)
-        me.polygons.foreach_set('use_smooth',
-                                [smooth] * len(me.polygons))
+        if smooth:
+            me.shade_smooth()
+        else:
+            me.shade_flat()
         me.update()
         obj = bpy.data.objects.new(name, me)
         context.collection.objects.link(obj)

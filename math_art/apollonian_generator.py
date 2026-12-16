@@ -59,6 +59,10 @@ except ImportError:  # flat import outside the package
 # ==========================================================================
 
 try:
+    from . import fast_mesh as _fm
+except ImportError:  # flat import outside the package
+    import fast_mesh as _fm
+try:
     import bpy
     from bpy.props import (IntProperty, FloatProperty, EnumProperty,
                            BoolProperty)
@@ -71,9 +75,8 @@ if _IN_BLENDER:
 
     def _apollonian_mesh(name, verts, faces, mats, smooth):
         """Build a mesh with the palette materials assigned per face."""
-        me = bpy.data.meshes.new(name)
-        me.from_pydata([tuple(v) for v in verts], [],
-                       [tuple(int(i) for i in f) for f in faces])
+        # bulk arrays, not from_pydata's per-face tuples (see fast_mesh)
+        me = _fm.new_mesh(name, verts, faces)
         me.validate(clean_customdata=True)
         for idx, rgba in enumerate(_PALETTE):
             nm = "Apollonian_%d" % idx
@@ -85,7 +88,7 @@ if _IN_BLENDER:
         if mats and len(mats) == len(me.polygons):
             me.polygons.foreach_set('material_index', mats)
         if smooth:
-            me.polygons.foreach_set('use_smooth', [True] * len(me.polygons))
+            me.shade_smooth()
         me.update()
         return me
 
