@@ -271,7 +271,7 @@ def snap_loop_to_symmetry(loop, lets, tol=None):
                 y = P[a]
         out.append(y)
         src.append(i)
-        cflag.append(None if len(on[a]) > 1 else False)
+        cflag.append(False)
         # what follows: a stretch of unlabelled samples, then b
         j = i + 1
         while j < n and not on[order[j]]:
@@ -305,26 +305,13 @@ def snap_loop_to_symmetry(loop, lets, tol=None):
                 src.append(-1)
                 cflag.append(True)
         i = j
-    # Reported as corners: the INSERTED ones, and recorded samples on
-    # two or more sets where the loop turns sharply.  The latter would
-    # be kept by `resample_loop_corners`'s own angle test anyway, but
-    # only if they win their slot -- slots go to sharp samples in index
-    # order, and an ordinary sharp sample next to a corner can take it
-    # (Disphenoid A 55 lost its 3-set corners that way).  A sample on
-    # two sets where the loop does NOT turn is not forced: a loop can
-    # run a whole arc along the line where two mirrors meet (the
-    # starfish cells' z axis), and forcing every sample of it shifts
-    # the re-span off the arcs it must match (measured: Starfish 2-2's
-    # block cracked open).
-    nq = len(out)
-    for q in range(nq):
-        if cflag[q] is None:
-            va = out[q] - out[q - 1]
-            vb = out[(q + 1) % nq] - out[q]
-            na, nb = float(np.linalg.norm(va)), float(np.linalg.norm(vb))
-            cflag[q] = (na > 1e-12 and nb > 1e-12 and
-                        float(va @ vb) / (na * nb) < math.cos(
-                            math.radians(25.0)))
+    # Only the INSERTED corners are reported.  A recorded sample that
+    # already sits on two sets is left to `resample_loop_corners`'s own
+    # angle test: forcing those too crowds a coarse re-span -- Starfish
+    # 5-4 forces eleven into thirty slots and its cell came out with
+    # over-shared edges -- and along a loop that runs down the line
+    # where two mirrors meet (the starfish z axis) it shifts the
+    # re-span off the arcs it must match.
     cflag = [bool(c) for c in cflag]
     # Start where the recorded loop started: the walk began at the first
     # labelled sample, and a rotated start shifts the uniform re-span's
@@ -2972,7 +2959,7 @@ _FE_PATCH_CACHE = {}
 _FE_PATCH_CACHE_MAX = 8
 
 
-def fe_cell_patch(key, m=96, rings=16, iters=300):
+def fe_cell_patch(key, m=96, rings=16, iters=300, snap=True):
     """Relax the datafile's contour, as a disk or an annulus.
 
     One boundary loop is a disk; two are an annulus.  The distinction is
@@ -2981,7 +2968,7 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
     spanning only the first gives a flat degenerate patch.
     """
     from .fecells import FE_CELLS
-    ck = (key, int(m), int(rings), int(iters))
+    ck = (key, int(m), int(rings), int(iters), bool(snap))
     hit = _FE_PATCH_CACHE.get(ck)
     if hit is not None:
         return hit[0].copy(), list(hit[1])
@@ -2997,7 +2984,7 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
 
     def respan(loop):
         corners = None
-        if lets:
+        if lets and snap:
             loop, corners = snap_loop_to_symmetry(loop, lets)
         return resample_loop_corners(np.vstack([loop, loop[:1]]), m,
                                      corners=corners)
@@ -3325,7 +3312,7 @@ def tile_periodic(V, faces, counts, tol=None):
             probe[ax] = 2
             Wp, wp = _lay(*probe)
             W, wf = _weld_points(Wp, wp, t)
-            dup, over, comps = _orbit_defects(W, wf, strict=True)
+            dup, over, comps = _orbit_defects(W, wf)
             okax[ax] = not dup and not over and comps == 1
         if all(okax.values()):
             good = t
@@ -3653,7 +3640,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         placements = dedupe_placements(Vp, placements)
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placements, t)
-            if fe_orbit_ok(W, wf, strict=True):
+            if fe_orbit_ok(W, wf):
                 return True
         return False
 
@@ -3703,11 +3690,11 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
             steps.append(got)
         return np.asarray(steps, dtype=float)
 
-    def assemble(placed):
+    def assemble(placed, strict=False):
         placed = dedupe_placements(Vp, placed)
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placed, t)
-            if fe_orbit_ok(W, wf, strict=True):
+            if fe_orbit_ok(W, wf, strict):
                 return W, wf
         return None
 
@@ -3782,7 +3769,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
                 T = np.eye(4)
                 T[:3, 3] = p
                 placed.extend(T @ M for M in mats)
-            return assemble(placed)
+            return assemble(placed, strict=True)
 
         got = lay(sites)
         if got is None:
@@ -3834,7 +3821,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         # every side, so it holds more copies than the box's own count
         if len(placed) > 2 * max_placements:
             return None
-        got = assemble(placed)
+        got = assemble(placed, strict=True)
         if got is not None:
             return got
         # The letters can generate MORE than the surface's own group:
@@ -3851,7 +3838,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
                 continue
             if comps == 1:
                 return None
-            W2, wf2 = _component_with(W, wf, wf[0][0])
+            W2, wf2 = _component_with(W, wf, wf[0][0], strict=True)
             if len(wf2) < 1.5 * len(faces) * len(mats):
                 return None
             if fe_orbit_ok(W2, wf2, strict=True):
@@ -3947,9 +3934,37 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
     for t in (base, 2.0 * base, 5.0 * base):
         W, wf = assemble_orbit(np.asarray(Vpatch, float),
                                [tuple(f) for f in quads], placed, t)
-        if fe_orbit_ok(W, wf, strict=True):
+        if fe_orbit_ok(W, wf):
             return W, wf
     return None
+
+
+def _fe_cell_block(key, counts, r, snap):
+    """The assembled cell, tiled to `counts`, from one patch variant.
+
+    Returns `(V, faces, ok)`: `ok` is False when the cell did not
+    assemble, or a block was asked for and neither tiling route made
+    one -- what was built is still returned, as the fallback of last
+    resort.
+    """
+    V, quads = fe_cell_patch(key, m=3 * r, rings=max(4, r // 2), snap=snap)
+    Vpatch, qpatch = V, quads
+    got = fe_cell_assemble(key, V, quads)
+    if got is None:
+        return V, quads, False
+    V, quads = got[0], got[1]
+    if max(counts) == 1:
+        return V, quads, True
+    V, quads, done = tile_periodic(V, quads, counts)
+    if done != (1, 1, 1):
+        return V, quads, True
+    # The mesh-translation tiling refused: opposite walls do not carry
+    # coincident samples.  The group-based tiling does not need them
+    # to -- see fe_cell_tile_group.
+    tiled = fe_cell_tile_group(key, Vpatch, qpatch, counts)
+    if tiled is not None:
+        return tiled[0], tiled[1], True
+    return V, quads, False
 
 
 def fe_cell_build(key, cells, res_per_cell, scale, theta):
@@ -4000,20 +4015,18 @@ def fe_cell_build(key, cells, res_per_cell, scale, theta):
     # scale down to that floor and no further.  A cell without a
     # measured floor keeps the historical global one.
     r = max(r, int(spec.get('res_floor', 24)), 8)
-    V, quads = fe_cell_patch(key, m=3 * r, rings=max(4, r // 2))
-    Vpatch, qpatch = V, quads
-    got = fe_cell_assemble(key, V, quads)
-    if got is not None:
-        V, quads = got[0], got[1]
-    if max(counts) > 1:
-        V, quads, done = tile_periodic(V, quads, counts)
-        if done == (1, 1, 1) and got is not None:
-            # The mesh-translation tiling refused: opposite walls do
-            # not carry coincident samples.  The group-based tiling
-            # does not need them to -- see fe_cell_tile_group.
-            tiled = fe_cell_tile_group(key, Vpatch, qpatch, counts)
-            if tiled is not None:
-                V, quads = tiled
+    # The patch with its corners reinstated first (snap_loop_to_symmetry),
+    # then the recorded loop as it was, and the gates decide.  The snap
+    # closes the pinholes of most cells, but where a loop touches the
+    # same symmetry line several times -- C33(P) and Manta 19 wiggle
+    # along a cube edge -- the coarse re-span between two exact touches
+    # runs straight along that line, four copies share its edges, and
+    # the block is refused.  A cell or block the snapped patch cannot
+    # make is then made from the unsnapped one.
+    for snap in (True, False):
+        V, quads, ok = _fe_cell_block(key, counts, r, snap)
+        if ok:
+            break
     V = np.asarray(V, dtype=float)
     if len(V):
         V = V - 0.5 * (V.max(0) + V.min(0))
@@ -4610,7 +4623,7 @@ def conjugate_tile(V, quads, arc_planes, spec, depth=2, tol=1e-5):
     return W, wf, len(keep)
 
 
-def _face_components(wf):
+def _face_components(wf, W=None):
     """Per-face component label: faces joined across shared edges, and
     pieces joined where they share both ends of an edge (a T-junction
     seam) -- but never through a lone shared point.
@@ -4658,19 +4671,80 @@ def _face_components(wf):
             r0, r1 = _find(fs[0]), _find(other)
             if r0 != r1:
                 parent[r1] = r0
+    if W is not None:
+        # A seam sampled INCOMMENSURATELY on its two sides shares only
+        # every few vertices, never both ends of an edge (Schwarz H's
+        # stacked cells meet along vertical lines sampled at different
+        # spacings).  It still differs from a point contact: along a
+        # seam the two pieces' boundaries leave each shared vertex in
+        # the same direction, at a point contact they part.  Two such
+        # aligned shared vertices make a join.
+        W = np.asarray(W, dtype=float)
+        bdir = {}
+        for (x, y), fs in efaces.items():
+            if len(fs) != 1:
+                continue
+            r = _find(fs[0])
+            d = W[y] - W[x]
+            nd = float(np.linalg.norm(d))
+            if nd <= 1e-15:
+                continue
+            d = d / nd
+            bdir.setdefault((r, x), []).append(d)
+            bdir.setdefault((r, y), []).append(-d)
+        vroots = {}
+        for (r, v) in bdir:
+            vroots.setdefault(v, set()).add(r)
+        votes = {}
+        for v, rs in vroots.items():
+            if len(rs) < 2:
+                continue
+            rs = sorted(rs)
+            for ia in range(len(rs)):
+                for ib in range(ia + 1, len(rs)):
+                    A = np.asarray(bdir[(rs[ia], v)])
+                    B = np.asarray(bdir[(rs[ib], v)])
+                    if float(np.max(A @ B.T)) > 0.985:
+                        k = (rs[ia], rs[ib])
+                        votes[k] = votes.get(k, 0) + 1
+        for (ra, rb), nv in votes.items():
+            if nv >= 2:
+                r0, r1 = _find(ra), _find(rb)
+                if r0 != r1:
+                    parent[r1] = r0
     return [_find(i) for i in range(len(wf))], efaces
 
 
-def _component_with(W, wf, seed):
-    """The faces edge-connected to the first face using vertex `seed`,
-    re-indexed compactly.  (Edge- rather than vertex-connected for the
-    reason `_orbit_defects` gives: sheets touching at a point are two.)"""
-    labels, _ef = _face_components(wf)
-    first = next((i for i, f in enumerate(wf) if seed in f), None)
-    if first is None:
-        return np.zeros((0, 3)), []
-    root = labels[first]
-    keep = [f for f, lab in zip(wf, labels) if lab == root]
+def _component_with(W, wf, seed, strict=False):
+    """The faces vertex-connected to vertex `seed`, re-indexed compactly.
+    `strict`: edge-connected to the first face using `seed` instead (see
+    `_orbit_defects` -- sheets touching at a point are two)."""
+    if strict:
+        labels, _ef = _face_components(wf, W)
+        first = next((i for i, f in enumerate(wf) if seed in f), None)
+        if first is None:
+            return np.zeros((0, 3)), []
+        keep = [f for f, lab in zip(wf, labels) if lab == labels[first]]
+        used = sorted({v for f in keep for v in f})
+        remap = {v: i for i, v in enumerate(used)}
+        W = np.asarray(W, dtype=float)
+        return W[used], [tuple(remap[v] for v in f) for f in keep]
+    parent = list(range(len(W)))
+
+    def _find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for f in wf:
+        r0 = _find(f[0])
+        for v in f[1:]:
+            r1 = _find(v)
+            if r0 != r1:
+                parent[r1] = r0
+    root = _find(seed)
+    keep = [f for f in wf if _find(f[0]) == root]
     used = sorted({v for f in keep for v in f})
     remap = {v: i for i, v in enumerate(used)}
     W = np.asarray(W, dtype=float)
@@ -4681,21 +4755,23 @@ def _orbit_defects(W, wf, strict=False):
     """(duplicate faces, over-shared edges, component count).
 
     By default pieces sharing any vertex are one component.  `strict`
-    counts through shared edges instead (and T-junction seams, see
-    `_face_components`), so two sheets that only touch at a point are
-    two.  The TILING gates need strict: once the cells' corners were
-    reinstated exactly (`snap_loop_to_symmetry`), Hexplane 1's
-    companion sheets met at isolated corner points, welded there, and a
-    translate lying apart from the cell passed as touching -- the
-    2x2x2 block came out as fourteen scattered cells -- and C(D)'s
-    old 2x2x1 "block" was four cells meeting at their corners.  A
-    single CELL keeps the lenient count: Triplane 0 is genuinely
-    pinched, four sheets of six copies meeting at the axis points.  A
+    counts through shared edges instead (and seams whose sides were
+    sampled differently, see `_face_components`), so two sheets that
+    only touch at a point are two.  The sublattice and region tilings
+    need strict:
+    once the cells' corners were reinstated exactly
+    (`snap_loop_to_symmetry`), Hexplane 1's companion sheets met at
+    isolated corner points, welded there, and a translate lying apart
+    from the cell passed as touching -- the 2x2x2 block came out as
+    fourteen scattered cells -- and R-II's centred lattice gave a cross
+    of four blocks meeting at their corners.  A single CELL keeps the
+    lenient count: Triplane 0 is genuinely pinched, four sheets of six
+    copies meeting at the axis points.  A
     vertex no face uses counts as a component of its own either way.
     """
     dup = len(wf) - len({frozenset(f) for f in wf})
     if strict:
-        labels, efaces = _face_components(wf)
+        labels, efaces = _face_components(wf, W)
         over = sum(1 for fs in efaces.values() if len(fs) > 2)
         comps = len(set(labels))
         used = {v for f in wf for v in f}
