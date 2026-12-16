@@ -3955,15 +3955,22 @@ def _fe_cell_block(key, counts, r, snap):
     V, quads = got[0], got[1]
     if max(counts) == 1:
         return V, quads, True
-    V, quads, done = tile_periodic(V, quads, counts)
-    if done != (1, 1, 1):
-        return V, quads, True
-    # The mesh-translation tiling refused: opposite walls do not carry
-    # coincident samples.  The group-based tiling does not need them
-    # to -- see fe_cell_tile_group.
+    Vt, qt, done = tile_periodic(V, quads, counts)
+    if done != (1, 1, 1) and _orbit_defects(Vt, qt, strict=True)[2] == 1:
+        return Vt, qt, True
+    # The mesh-translation tiling refused -- opposite walls do not carry
+    # coincident samples -- or its cells only touch at points (Manta 35:
+    # eight cells meeting at corners, which its vertex-count gate
+    # passes).  The group-based tiling does not need coincident walls
+    # -- see fe_cell_tile_group.  A point-joined translation block is
+    # still preferred to no block: the hexagonal-family cells (H'-T,
+    # Weber H''R) have shipped that way, and the group cannot do better
+    # for them.
     tiled = fe_cell_tile_group(key, Vpatch, qpatch, counts)
     if tiled is not None:
         return tiled[0], tiled[1], True
+    if done != (1, 1, 1):
+        return Vt, qt, True
     return V, quads, False
 
 
