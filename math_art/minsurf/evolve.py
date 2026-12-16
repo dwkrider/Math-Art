@@ -423,7 +423,15 @@ def refine_edges(web, keys):
 # `u` -- equiangulate()
 # ======================================================================
 
-def equiangulate(web):
+def equiangulate(web, no_chord=None):
+    """`u`: flip every edge whose opposite angles sum past pi.
+
+    `no_chord`, a set of vertex ids, refuses any flip that would join two
+    of them.  Evolver has no such option and needs none; a caller that
+    grooms ONE copy of a patch which is then reflected does, because an
+    edge drawn between two rim vertices on the same mirror is laid on top
+    of itself by that mirror, and the assembled cell shares it four ways.
+    """
     et = web.edge_tris()
     tris = [list(t) for t in web.tris]
     flips = 0
@@ -448,6 +456,8 @@ def equiangulate(web):
             continue
         if web._ekey(p, q) in et:
             continue  # would duplicate an existing edge
+        if no_chord is not None and p in no_chord and q in no_chord:
+            continue
         A, B, P, Q = web.V[a], web.V[b], web.V[p], web.V[q]
         la = float(np.linalg.norm(A - B))
         lb = float(np.linalg.norm(B - P))

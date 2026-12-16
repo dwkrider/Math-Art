@@ -2581,7 +2581,7 @@ def _frame_slide(econ, planes, arc_of, corners, corner_planes, fe):
 
 
 def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
-                     slide_frame=False, slide_iters=1500):
+                     slide_frame=False, slide_iters=1500, gg_mesh=True):
     """Rebuild an ADJOINT datafile's cell the way the datafile does it.
 
     Roughly half of Brakke's periodic collection is written as an
@@ -2610,6 +2610,22 @@ def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
     chains = fe.boundary_chains()
     if not chains or len(chains) > 2:
         return None
+    # Where the port runs the datafile's own `gg`, conjugate ITS mesh.
+    # It is the surface Evolver conjugates -- refined, equiangulated and
+    # vertex-averaged as it went, with the triangles concentrated where
+    # Brakke's recipe puts them -- and our discrete adjoint reproduces
+    # Evolver's on Evolver's own pre-adjoint mesh to 3.5e-5.  Re-solving
+    # on a fixed grid instead, even warm-started from the port, put
+    # Schoen's Manta 1.0033 x Evolver with its boundary 1% of the span
+    # off its mirrors, and a corner 38 degrees off square: seams.
+    got = _gg_web_grid(fe) if gg_mesh else None
+    if got is not None:
+        V, T, fixed, arc_of, corners, rims = got
+        quads = [tuple(int(i) for i in t) for t in T]
+        W0 = np.asarray(discrete_adjoint(V, T, bangle=90.0, mode='corner'),
+                        dtype=float)
+        return _adjoint_frame(fe, W0, T, quads, fixed, arc_of, corners,
+                              rims, relax_iters, slide_frame, slide_iters)
     lps, arcs, cors = [], [], []
     for vids, eids in chains:
         poly = np.asarray([fe.vertices[v] for v in vids], dtype=float)
@@ -2680,6 +2696,96 @@ def fe_adjoint_patch(source, m=96, rings=14, iters=300, relax_iters=120,
                        dtype=float)
     W0 = np.asarray(discrete_adjoint(V, T, bangle=90.0, mode='corner'),
                     dtype=float)
+    return _adjoint_frame(fe, W0, T, quads, fixed, arc_of, corners, rims,
+                          relax_iters, slide_frame, slide_iters)
+
+
+def _gg_web_grid(fe):
+    """The datafile's own `gg`, run by the port, as a patch to conjugate.
+
+    Returns `(V, T, fixed, arc_of, corners, rims)` in the layout the
+    fixed-grid path builds -- every boundary loop first, in order, as
+    rows `rims[i] = (lo, hi)`; `arc_of[row]` the datafile edge each
+    boundary row's outgoing boundary edge descends from; `corners`
+    datafile vertex id -> row -- or None where the port does not apply.
+    """
+    try:
+        from . import evolve
+    except ImportError:                  # flat headless import
+        import evolve
+    try:
+        web = evolve.gg_presolve(fe)
+    except Exception:
+        return None
+    if web is None:
+        return None
+    V0 = np.asarray(web.V, dtype=float)
+    T0 = np.asarray(web.T(), dtype=np.int64)
+    # directed boundary edges: an edge used by one triangle, in the
+    # direction that triangle runs it
+    count = {}
+    for a, b, c in T0:
+        for p, q in ((a, b), (b, c), (c, a)):
+            k = (p, q) if p < q else (q, p)
+            count[k] = count.get(k, 0) + 1
+    nxt = {}
+    for a, b, c in T0:
+        for p, q in ((a, b), (b, c), (c, a)):
+            k = (p, q) if p < q else (q, p)
+            if count[k] == 1:
+                if p in nxt:
+                    return None            # pinched boundary
+                nxt[int(p)] = int(q)
+    if not nxt:
+        return None
+    loops, seen = [], set()
+    # start each loop at a datafile vertex where there is one, so the
+    # recorded loop begins at a corner as the grid path's does
+    starts = sorted(nxt, key=lambda r: (r not in set(web._vrow.values()), r))
+    for s0 in starts:
+        if s0 in seen:
+            continue
+        lp, r = [], s0
+        while r not in seen:
+            seen.add(r)
+            lp.append(r)
+            r = nxt.get(r)
+            if r is None:
+                return None
+        if r != s0:
+            return None
+        loops.append(lp)
+    if len(loops) != len(fe.boundary_chains()):
+        return None
+    order = [r for lp in loops for r in lp]
+    inner = [r for r in range(len(V0)) if r not in seen]
+    perm = np.asarray(order + inner, dtype=np.int64)
+    inv = np.empty(len(V0), dtype=np.int64)
+    inv[perm] = np.arange(len(V0))
+    V = V0[perm]
+    T = inv[T0]
+    nb = len(order)
+    fixed = np.zeros(len(V), dtype=bool)
+    fixed[:nb] = True
+    arc_of = np.full(len(V), -1, dtype=np.int64)
+    rims, lo = [], 0
+    for lp in loops:
+        for i, r in enumerate(lp):
+            q = lp[(i + 1) % len(lp)]
+            k = (r, q) if r < q else (q, r)
+            arc_of[inv[r]] = int(web.eattr.get(k, (None, None, -1))[2])
+        rims.append((lo, lo + len(lp)))
+        lo += len(lp)
+    corners = {vid: int(inv[row]) for vid, row in web._vrow.items()
+               if row in seen}
+    return V, T, fixed, arc_of, corners, rims
+
+
+def _adjoint_frame(fe, W0, T, quads, fixed, arc_of, corners, rims,
+                   relax_iters, slide_frame, slide_iters):
+    """Fix the conjugate's sign and translation, run the datafile's
+    `frame`, and land each arc on its plane (`fe_adjoint_patch`'s
+    second half, shared by the fixed-grid and the ported-`gg` mesh)."""
 
     # The discrete conjugate is fixed only up to a TRANSLATION and a
     # SIGN, and the datafiles assume Evolver's choice of both.
@@ -2959,16 +3065,87 @@ _FE_PATCH_CACHE = {}
 _FE_PATCH_CACHE_MAX = 8
 
 
-def fe_cell_patch(key, m=96, rings=16, iters=300, snap=True):
+def groom_patch(V, T, fixed, cycles=6, g=20):
+    """Even out a relaxed patch's triangles the way Evolver's `gogo` does.
+
+    The disk and annulus grids are polar: long thin quads at the rim,
+    slivers at the centre, and a fold along every quad's diagonal.  On a
+    minimal surface the fold is real area, which is why a patch relaxed
+    on that grid creases visibly wherever its copies meet -- for Schoen's
+    Manta the dihedral angle between neighbouring facets reached 15 deg
+    at the 95th percentile, against 4.4 deg on Evolver's own mesh of the
+    same surface.  Evolver never meets this because its scripts groom
+    as they go: `u` (equiangulate), `V` (vertex averaging) and `g`
+    (gradient steps) in turn.  This runs the same three, through the
+    port in `minsurf.evolve`, with the boundary held where it is -- the
+    boundary is the datafile's, already exact, and its edges are fixed
+    so no flip can cross it.  The Manta comes out at 5.4 deg across the
+    seams and 3.8 deg inside, in about a second.
+
+    Returns `(V, T)` with T triangles; the vertex count is unchanged.
+    """
+    try:
+        from . import evolve
+    except ImportError:
+        import evolve
+    V = np.asarray(V, dtype=float)
+    T = np.asarray(T, dtype=np.int64)
+    nv = len(V)
+    count = defaultdict(int)
+    for t in T:
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            count[(min(a, b), max(a, b))] += 1
+    vfix = np.asarray(fixed, dtype=bool).copy()
+    eattr = {}
+    for (a, b), c in count.items():
+        if c == 1:
+            vfix[a] = vfix[b] = True
+            eattr[(int(a), int(b))] = (frozenset(), True, 0)
+    web = evolve._Web(V, [tuple(int(i) for i in t) for t in T],
+                      [frozenset()] * nv, [bool(x) for x in vfix],
+                      eattr, {})
+    web.conj_grad = True
+    # No flip may join two rim vertices: a chord between two points on
+    # one mirror is laid on itself by that mirror, and the assembled
+    # cell then shares that edge four ways.
+    rim = set(int(i) for i in np.flatnonzero(vfix))
+    for _ in range(int(cycles)):
+        evolve.equiangulate(web, no_chord=rim)
+        evolve.vertex_average(web)
+        evolve.vertex_average(web)
+        evolve.equiangulate(web, no_chord=rim)
+        evolve.g_iterate(web, g)
+    V2 = np.asarray(web.V, dtype=float)
+    T2 = np.asarray(web.tris, dtype=np.int64)
+    # Grooming is a refinement, never a licence to break the patch.  On
+    # a coarse grid over a contour that pinches, area minimisation can
+    # draw an interior vertex onto a mirror and collapse a facet there;
+    # the mirror then lays that vertex on its own image and the welded
+    # cell duplicates faces.  A facet shrunk to nothing is the symptom,
+    # so if one appears the input is returned as it came.
+    def _areas(X, F):
+        return 0.5 * np.linalg.norm(np.cross(X[F[:, 1]] - X[F[:, 0]],
+                                             X[F[:, 2]] - X[F[:, 0]]), axis=1)
+    a2 = _areas(V2, T2)
+    if float(a2.min()) < 1e-4 * float(np.median(a2)):
+        return V, T
+    return V2, T2
+
+
+def fe_cell_patch(key, m=96, rings=16, iters=300, snap=True, groom=True):
     """Relax the datafile's contour, as a disk or an annulus.
 
     One boundary loop is a disk; two are an annulus.  The distinction is
     read off the datafile, not assumed: I-6's surface is the side wall of
     a prism, so its boundary is a bottom rosette and a top one, and
     spanning only the first gives a flat degenerate patch.
+
+    With `groom` (the default) the relaxed grid is re-triangulated and
+    evened out as Evolver does (see groom_patch), so the faces returned
+    are triangles; without it they are the grid's quads.
     """
     from .fecells import FE_CELLS
-    ck = (key, int(m), int(rings), int(iters), bool(snap))
+    ck = (key, int(m), int(rings), int(iters), bool(snap), bool(groom))
     hit = _FE_PATCH_CACHE.get(ck)
     if hit is not None:
         return hit[0].copy(), list(hit[1])
@@ -3008,7 +3185,11 @@ def fe_cell_patch(key, m=96, rings=16, iters=300, snap=True):
     T = np.asarray(_quads_to_tris(quads))
     V = np.asarray(minimize_area(V.copy(), T, fixed, outer_iters=iters),
                    dtype=float)
-    quads = [tuple(f) for f in quads]
+    if groom:
+        V, T = groom_patch(V, T, fixed)
+        quads = [tuple(int(i) for i in t) for t in T]
+    else:
+        quads = [tuple(f) for f in quads]
     if len(_FE_PATCH_CACHE) >= _FE_PATCH_CACHE_MAX:
         _FE_PATCH_CACHE.pop(next(iter(_FE_PATCH_CACHE)))
     _FE_PATCH_CACHE[ck] = (V.copy(), list(quads))
