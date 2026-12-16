@@ -4067,7 +4067,11 @@ def _array_cell(V, Q, basis, counts):
 # edges, not shared points (plateau `_orbit_defects`, strict), so a
 # block of cells touching only at their corners -- R-II's four-block
 # cross -- is no longer accepted.
-@_geom_cache.memoise(version=10, extra=_spec_state)
+# version 11: that strict count was narrowed to the sublattice and
+# region tilings, and a cell whose snapped patch will not tile falls
+# back to its recorded loop; blocks written by the version-10 code may
+# differ.
+@_geom_cache.memoise(version=11, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
