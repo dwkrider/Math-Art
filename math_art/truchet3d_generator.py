@@ -39,6 +39,11 @@ except ImportError:                       # flat import outside the package
     from patterns.truchet3d import block, parse_word, random_words, weld
 
 try:
+    from . import rim_curve as _rim
+except ImportError:
+    import rim_curve as _rim
+
+try:
     import bpy
     import bmesh
     from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
@@ -63,6 +68,14 @@ def batwing_words(mode, n, seed, chance, wx, wy, wz):
     return [parse_word(w, k - 1) for w, k in zip((wx, wy, wz), n)]
 
 
+def outer_faces(V, tol=1e-6):
+    """(n, 6) mask: is each vertex on the block's low / high face along
+    x, y, z.  The rim keeps an open edge only within one face."""
+    V = np.asarray(V, dtype=float)
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    return np.hstack([np.abs(V - lo) < tol, np.abs(V - hi) < tol])
+
+
 def batwing_mesh(n, words, res, snap):
     """(verts, faces, orientation per face, info) centred in the 2 m
     cube."""
@@ -71,7 +84,6 @@ def batwing_mesh(n, words, res, snap):
     V, F, orient = weld(V, F, keep=B['orient'])
     s = 2.0 / max(n)
     V = (V - 0.5 * np.array(n, float)) * s
-    B['traces'] = [(P - 0.5 * np.array(n, float)) * s for P in B['traces']]
     return V, F, orient, B
 
 
@@ -153,15 +165,12 @@ if _IN_BLENDER:
             name="Color by Orientation", default=True,
             description="Give each of the four tile orientations its own "
                         "color")
-        tile_edges: BoolProperty(
-            name="Tile Edges", default=True,
-            description="Sweep a tube along each cube's edge on the "
-                        "surface -- its trace on the cube faces -- so the "
-                        "tiles and the joins between them stand out")
-        edge_thickness: FloatProperty(
-            name="Edge Thickness", default=0.008, min=0.001, max=0.05,
-            step=0.1, precision=3,
-            description="Radius of the tile-edge tube")
+        rim: _rim.rim_prop(default=True)
+        rim_thickness: _rim.rim_thickness_prop()
+        rim_smooth: _rim.rim_smooth_prop()
+        rim_profile: _rim.rim_profile_prop()
+        rim_twist: _rim.rim_twist_prop()
+        rim_reeds: _rim.rim_reeds_prop()
 
         def execute(self, context):
             n = (self.cells_x, self.cells_y, self.cells_z)
@@ -195,27 +204,15 @@ if _IN_BLENDER:
                 mod = obj.modifiers.new("Thickness", 'SOLIDIFY')
                 mod.thickness = self.thickness
                 mod.offset = 0.0
-            if self.tile_edges and info['traces']:
-                cu = bpy.data.curves.new("Batwing Tile Edges", 'CURVE')
-                cu.dimensions = '3D'
-                cu.bevel_depth = self.edge_thickness
-                cu.bevel_resolution = 3
-                cu.use_fill_caps = True
-                for P in info['traces']:
-                    closed = len(P) > 3 and np.allclose(P[0], P[-1])
-                    if closed:
-                        P = P[:-1]
-                    sp = cu.splines.new('POLY')
-                    sp.points.add(len(P) - 1)
-                    sp.points.foreach_set(
-                        'co', np.hstack([P, np.ones((len(P), 1))])
-                        .astype(float).ravel())
-                    sp.use_cyclic_u = bool(closed)
-                cu.materials.append(_material("Batwing Tile Edge",
-                                              (0.04, 0.04, 0.05), 0.35))
-                eo = bpy.data.objects.new("Batwing Tile Edges", cu)
-                context.collection.objects.link(eo)
-                eo.parent = obj
+            if self.rim:
+                # the block's outside only: snapping narrows the
+                # translation seams but leaves them open, so the mesh's
+                # open edge also runs between tiles -- keep the runs that
+                # lie in one of the block's six outer faces
+                _rim.add_rim_curve(
+                    context, obj, obj.name, V, F, self.rim_thickness,
+                    self.rim_smooth, self.rim_profile, 'RELAXED',
+                    self.rim_twist, self.rim_reeds, keep=outer_faces(V))
             for o in context.selected_objects:
                 o.select_set(False)
             obj.select_set(True)
@@ -253,9 +250,7 @@ if _IN_BLENDER:
             col.prop(self, 'snap')
             col.prop(self, 'thickness')
             col.prop(self, 'color_tiles')
-            col.prop(self, 'tile_edges')
-            if self.tile_edges:
-                col.prop(self, 'edge_thickness')
+            _rim.draw_rim(lay.column(align=True), self)
 
     def _menu_func(self, context):
         self.layout.operator("mesh.truchet_3d_add", icon='MESH_CUBE')
@@ -292,5 +287,22 @@ def _selftest():
             raise AssertionError("all mirrors has no translation seams")
         if mode == 'TRANSLATE' and info['gap_after'] >= info['gap_before']:
             raise AssertionError("snapping did not close the seams")
-    print("truchet3d_generator: four arrangements build inside the 2 m cube")
+        # the rim: the open edge restricted to the block's outer faces.
+        # It must exist, stay on the outside, and -- where seams are
+        # welded (all mirrors) -- be the whole open edge.
+        mask = outer_faces(V)
+        raw = _rim.boundary_index_loops(F)
+        kept = _rim.restrict_chains(raw, mask)
+        if not kept:
+            raise AssertionError(f"{mode}: no outer edge for the rim")
+        for idx, _closed in kept:
+            if not mask[np.asarray(idx)].any(axis=1).all():
+                raise AssertionError(f"{mode}: rim point inside the block")
+        if mode == 'SCHOEN':
+            n_raw = sum(len(i) - (0 if c else 1) for i, c in raw)
+            n_kept = sum(len(i) - (0 if c else 1) for i, c in kept)
+            if n_kept != n_raw:
+                raise AssertionError("welded block: rim dropped outer edges")
+    print("truchet3d_generator: four arrangements build inside the 2 m cube, "
+          "rim on the outside only")
     print("RESULT: OK")

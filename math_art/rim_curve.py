@@ -138,6 +138,48 @@ def boundary_index_loops(faces):
     return chains
 
 
+def restrict_chains(chains, keep):
+    """Keep only the rim edges whose two ends share a region.
+
+    `keep` is a boolean array over the vertices, (n,) or (n, k): with k
+    columns, an edge survives when both its ends are True in the SAME
+    column -- e.g. one column per outer face of a box, so an open edge
+    that merely touches the box at both ends but runs inside it (a seam
+    left open between two tiles) is dropped.  Each chain is split
+    wherever an edge is dropped; a closed chain that loses nothing stays
+    closed.  Returns the same (index array, closed) form.
+    """
+    K = np.asarray(keep, dtype=bool)
+    if K.ndim == 1:
+        K = K[:, None]
+    out = []
+    for idx, closed in chains:
+        idx = np.asarray(idx, dtype=np.int64)
+        n = len(idx)
+        nxt = np.roll(idx, -1) if closed else idx[1:]
+        ok = np.any(K[idx[:len(nxt)]] & K[nxt], axis=1)
+        if closed and ok.all():
+            out.append((idx, True))
+            continue
+        # walk the runs of kept edges; on a closed chain start just
+        # after a dropped edge so no run is cut in two at index 0
+        start = (int(np.flatnonzero(~ok)[0]) + 1) if closed else 0
+        m = len(ok)
+        run = []
+        for t in range(m):
+            e = (start + t) % m if closed else t
+            if ok[e]:
+                if not run:
+                    run = [idx[e]]
+                run.append(idx[(e + 1) % n])
+            elif run:
+                out.append((np.asarray(run, dtype=np.int64), False))
+                run = []
+        if run:
+            out.append((np.asarray(run, dtype=np.int64), False))
+    return [(c, cl) for c, cl in out if len(c) >= 2]
+
+
 def boundary_loops(verts, faces, smooth=RIM_SMOOTH_DEFAULT,
                    method='ANCHORED'):
     """Ordered polylines along the open edge of a mesh.
@@ -666,9 +708,9 @@ def resample(pts, closed, spacing, keep=None):
 
 if _IN_BLENDER:
 
-    def rim_prop():
+    def rim_prop(default=False):
         return BoolProperty(
-            name="Rim Curve", default=False,
+            name="Rim Curve", default=default,
             description="Sweep a tube along the open edge of the "
                         "surface. That edge is a stair-step through "
                         "the sample grid, so the tube both tidies it "
@@ -826,7 +868,7 @@ if _IN_BLENDER:
 
     def add_rim_curve(context, obj, label, verts, faces, thickness=None,
                       smooth=None, profile='ROUND', method='RELAXED',
-                      twist=0.0, reeds=120):
+                      twist=0.0, reeds=120, keep=None):
         """Sweep a bevelled curve along the mesh's open edge.
 
         `method` is chosen by the CALLING GENERATOR, not by the user --
@@ -851,6 +893,10 @@ if _IN_BLENDER:
             smooth = RIM_SMOOTH_DEFAULT
         V = np.asarray(verts, dtype=float)
         chains = boundary_index_loops(faces)
+        if keep is not None:
+            # only the open edges the caller wants drawn (see
+            # restrict_chains); the rest of the edge is left bare
+            chains = restrict_chains(chains, keep)
         if not chains:
             return 0
         # Once for the whole mesh, not once per chain.  This is the
@@ -1055,6 +1101,24 @@ def _selftest():
     ok &= good
     print("rim_curve: open quad grid gives one closed rim of %d points %s"
           % (4 * (n - 1), 'OK' if good else 'FAIL'))
+
+    # restrict_chains: keep only the grid border on x = 0 or y = 0.  The
+    # closed border splits into ONE open run through the (0, 0) corner;
+    # the corner joins two different faces but each edge stays in one.
+    V = np.asarray(verts)
+    K = np.stack([V[:, 0] < 1e-9, V[:, 1] < 1e-9], axis=1)
+    runs = restrict_chains(boundary_index_loops(faces), K)
+    pts = [V[r] for r, _c in runs]
+    good = (len(runs) == 1 and not runs[0][1]
+            and len(runs[0][0]) == 2 * (n - 1) + 1
+            and all(K[r].any(axis=1).all() for r, _c in runs))
+    whole = restrict_chains(boundary_index_loops(faces),
+                            np.ones(len(V), dtype=bool))
+    good &= len(whole) == 1 and whole[0][1]
+    ok &= good
+    print("rim_curve: restrict_chains keeps one run of %d points along two "
+          "sides, a full mask keeps the closed rim %s"
+          % (2 * (n - 1) + 1, 'OK' if good else 'FAIL'))
 
     # A closed surface: a torus of quads has no rim at all.
     R, r, nu, nv = 2.0, 0.7, 24, 16
