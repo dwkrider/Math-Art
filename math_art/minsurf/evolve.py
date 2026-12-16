@@ -676,8 +676,9 @@ def _edge_predicate(web, cond):
     """Edge keys matching a `refine edge where ...` condition.
 
     Understands the little that the collection's gg recipes use:
-    valence == K, on_constraint N, original == K, length > X, joined
-    with `or` / `and`, plus `not no_refine` (always true here).
+    valence == K, on_constraint N, original == K, length > X, a bare
+    `fixed`, joined with `or` / `and`, plus `not no_refine` (always true
+    here).
     Returns None on anything else.
     """
     et = web.edge_tris()
@@ -705,6 +706,11 @@ def _edge_predicate(web, cond):
                 web.V[key[0]] - web.V[key[1]])) > x
         if term in ('not no_refine', '(not no_refine)'):
             return lambda key: True
+        # bare `fixed`: the datafile's FIXED edges (Disphenoid 51 and 67
+        # refine `where fixed and valence == 1` before their last solve)
+        if term == 'fixed':
+            return lambda key: bool(web.eattr.get(
+                key, (frozenset(), False, 0))[1])
         return None
 
     def or_fn(src):

@@ -3277,7 +3277,8 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
     along the k-th lattice vector", not "along world x/y/z".
 
     `spec` stands in for the `FE_CELLS[key]` entry -- `letters`,
-    `word` and optional `tol` -- so a cell assembled from some other
+    `word` (or the cell's matrices outright, as `mats`) and optional
+    `tol` -- so a cell assembled from some other
     source of mirrors (the word-assembled Weierstrass rows in
     `hexagonal`) tiles by the same gate.
 
@@ -3290,8 +3291,10 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         spec = FE_CELLS[key]
     lets = {k: np.asarray(v, dtype=float)
             for k, v in spec['letters'].items()}
-    mats = dedupe_placements(np.asarray(Vpatch, float),
-                             eval_transform_expr(lets, spec['word']))
+    cell_mats = spec.get('mats')
+    if cell_mats is None:
+        cell_mats = eval_transform_expr(lets, spec['word'])
+    mats = dedupe_placements(np.asarray(Vpatch, float), list(cell_mats))
     if not mats:
         return None
     cu, cv, cw = (max(1, int(c)) for c in counts)

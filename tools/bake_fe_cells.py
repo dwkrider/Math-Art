@@ -203,12 +203,11 @@ AREA_TOL = 0.10         # patch area against Evolver's own framed adjoint
 # passes at 1.050, and Schoen p.14, which had actually been RETRACTED
 # from the extension at a spurious 1.109, is back at 1.000 unaided.
 ACCEPTED = {
-    # Disphenoids 31, 35, 43 and 55 left this list once the warm start
-    # understood their `conj_grad` and the frame stopped dividing by a
-    # negative maximum: all four now reproduce Evolver's own gogo to
-    # 0.2%.  51 and 67 still miss on the numbers and stay waived.
-    'disphenoid51adj.fe': "matches Brakke's figure on review (area 1.631x)",
-    'disphenoid67adj.fe': "matches Brakke's figure on review (area 1.219x)",
+    # All six disphenoids left this list once the warm start understood
+    # their `gg` -- `conj_grad` for 31/35/43/55, the bare `fixed` refine
+    # predicate for 51 and 67 -- and the frame stopped dividing by a
+    # negative maximum: every one now reproduces Evolver's own gogo
+    # area to 0.2%.
     'manta51adj.fe': "matches Brakke's figure on review (area 0.899x)",
     'mantaadj.fe': "matches Brakke's figure on review (area 1.197x, and its "
                    "sliding solve still meets the mirror plane off square "
