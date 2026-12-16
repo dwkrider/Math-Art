@@ -434,11 +434,15 @@ def _selftest():
     if len(W) >= len(B['V']):
         raise AssertionError("mirror seams did not weld")
     # translation joins nearly match -- Brakke measures gaps "of about
-    # .02" -- and snapping closes them.  A gap several times that means
-    # the patch is wrong (a pinned, mis-recorded arc gave 0.07).
+    # .02" -- and snapping closes them.  His cell has side 1 (the patch
+    # reaches (0, 1/2, 0)); ours is rescaled to side 2, so his figure is
+    # half of ours.  The measure is resolution-stable for a well-recorded
+    # loop (0.0377 at res 12, 20 and 32); a gap several times Brakke's
+    # means the patch is wrong (a mis-recorded arc gave 0.069 here).
     B = block((3, 1, 1), [[0, 0], [], []], 12, snap=False)
-    if not 0.005 < B['gap_before'] < 0.03:
-        raise AssertionError(f"translation gap {B['gap_before']:.4f}")
+    if not 0.01 < 0.5 * B['gap_before'] < 0.03:
+        raise AssertionError(f"translation gap {B['gap_before']:.4f} "
+                             f"(Brakke's units {0.5 * B['gap_before']:.4f})")
     S = block((3, 1, 1), [[0, 0], [], []], 12, snap=True)
     if S['gap_after'] > 0.25 * S['gap_before']:
         raise AssertionError(f"snapping left {S['gap_after']:.4f} of "
