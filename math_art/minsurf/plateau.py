@@ -3331,16 +3331,15 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
         return None
 
     def sublattice_block(lat):
-        """The last resort: the cell's own lattice is a SUBLATTICE of
-        the group's translations.  Brakke's pseudo-batwing is the case:
-        its letters carry unit translations along x, y and z (and his
-        datafile steps by them to show "two cubes"), yet the 12-copy
-        cell never meets its unit translate -- every block of unit
-        cubes comes out as exactly two disjoint, interpenetrating
-        sheets.  The translates that DO weld are the face diagonals
-        (1, 1, 0): the sheet's lattice is face-centred, index 2 in the
-        cubic one, and the other parity of cubes holds a second,
-        separate copy of the surface.
+        """The last resort: the cell welds to only a SUBLATTICE of the
+        group's translations.  Brakke's pseudo-batwing was the case
+        before its contour's two swallowtails were trimmed: its letters
+        carry unit translations along x, y and z, yet the 12-copy cell
+        never met its unit translate -- every block of unit cubes came
+        out as exactly two disjoint, interpenetrating sheets -- while
+        the face-diagonal translates (1, 1, 0) welded into one.  A cell
+        in that state still deserves a tiling rather than a silent
+        fall-back to one cell, so the route stays.
 
         So keep, shortest first, the pure translations whose two-cell
         block welds, until three are independent; then fill the
@@ -4314,15 +4313,15 @@ def _selftest():
     print(f"plateau: batwing loop reaches its corners {has}, free edges "
           f"inside the cell {free} {'OK' if good else 'FAIL'}")
 
-    # Brakke's pseudo-batwing tiles on a face-centred SUBLATTICE of its
-    # unit translations (a unit translate is a second, disjoint sheet):
-    # a 2x2x2 request must lay 4 welded cells, one sheet -- it used to
-    # be refused and fall back to the lone cell.
+    # Brakke's pseudo-batwing: with the swallowtails trimmed from its
+    # contour (they were the pinwheel creases at its three-fold
+    # points) a 2x2x2 request must lay all 8 cells as one welded sheet
+    # -- it used to be refused and fall back to the lone cell.
     Vp, Qp = fe_cell_patch('BRAKKE_PSEUDO_BATWING', m=24, rings=4)
     one = fe_cell_assemble('BRAKKE_PSEUDO_BATWING', Vp, Qp)
     blk = fe_cell_tile_group('BRAKKE_PSEUDO_BATWING', Vp, Qp, (2, 2, 2))
     good = (one is not None and blk is not None
-            and len(blk[1]) == 4 * len(one[1])
+            and len(blk[1]) == 8 * len(one[1])
             and _orbit_defects(*blk) == (0, 0, 1))
     ok &= good
     print(f"plateau: pseudo-batwing 2x2x2 block "

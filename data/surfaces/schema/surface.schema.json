@@ -474,6 +474,18 @@
           "additionalProperties": false,
           "description": "The Surface Evolver datafile cell, for rows whose definition IS that datafile: Brakke solved a Plateau problem and the surface is the solution, so there is no closed form to store and the honest datum is the cell that generates it. This is the single largest defining-datum carrier in the database, and `generators` doubles as the surface's space-group elements -- 4x4 affine matrices with integer rotation AND translation parts, from which `symmetry.order` and the space group are derived.",
           "properties": {
+            "frame_boundary": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "pinned",
+                "slide",
+                null
+              ],
+              "description": "How the bake treated the adjoint patch's boundary on the symmetry frame: pinned to the conjugate's samples, or slid along its mirror planes and axes after framing (Evolver's own treatment). Absent on cells baked before the choice existed."
+            },
             "source": {
               "type": [
                 "string",
