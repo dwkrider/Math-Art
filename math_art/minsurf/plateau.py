@@ -21,6 +21,7 @@
 #       (1934); visualization after J. J. van Wijk and A. M. Cohen, IEEE
 #       TVCG 12(4) (2006).
 
+import itertools
 import math
 import re
 from collections import defaultdict
@@ -3077,36 +3078,53 @@ def _group_elements(lets, tmax, depth=12):
         except np.linalg.LinAlgError:
             pass
 
-    def mkey(M):
-        return tuple(np.round(np.ravel(M[:3]), 6))
+    if not gens:
+        return [np.eye(4)]
+    G = np.stack(gens)
+
+    def keys(Ms):
+        # the top three rows at 1e-6, as hashable bytes
+        return np.rint(Ms[:, :3, :].reshape(len(Ms), 12) * 1e6) \
+            .astype(np.int64)
 
     eye = np.eye(4)
-    seen = {mkey(eye)}
+    seen = {keys(eye[None])[0].tobytes()}
     out = [eye]
-    frontier = [eye]
+    frontier = eye[None]
+    # One whole breadth-first level at a time: every frontier x
+    # generator product at once, in the same (frontier, generator)
+    # order the scalar loop visited, so the elements -- and which one
+    # a caller meets first -- are unchanged.
     for _ in range(depth):
+        P = np.einsum('nij,gjk->ngik', frontier, G).reshape(-1, 4, 4)
+        P = P[np.linalg.norm(P[:, :3, 3], axis=1) <= tmax]
         nxt = []
-        for A in frontier:
-            for B in gens:
-                C = A @ B
-                if float(np.linalg.norm(C[:3, 3])) > tmax:
-                    continue
-                k = mkey(C)
-                if k in seen:
-                    continue
-                seen.add(k)
-                nxt.append(C)
-                out.append(C)
-        frontier = nxt
-        if not frontier:
+        for C, k in zip(P, keys(P)):
+            kb = k.tobytes()
+            if kb in seen:
+                continue
+            seen.add(kb)
+            nxt.append(C)
+        if not nxt:
             break
+        out.extend(nxt)
+        frontier = np.stack(nxt)
     return out
 
 
-def _pure_translations(lets, tmax, depth=12):
-    """Pure translations in the group the cell's letters generate."""
+def _pure_translations(lets, tmax, depth=12, elements=None):
+    """Pure translations in the group the cell's letters generate.
+
+    `elements`, when given, is an already-enumerated element list
+    reaching at least `tmax` -- the tiler has one and would otherwise
+    walk the group again.
+    """
     out = []
-    for C in _group_elements(lets, tmax, depth):
+    if elements is None:
+        elements = _group_elements(lets, tmax, depth)
+    for C in elements:
+        if float(np.linalg.norm(C[:3, 3])) > tmax:
+            continue
         if np.allclose(C[:3, :3], np.eye(3), atol=1e-9):
             t = C[:3, 3]
             if float(np.linalg.norm(t)) > 1e-9:
@@ -3229,9 +3247,13 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
     # true cell (boundary arcs bulge past the walls), so the lattice
     # step is read off the group's own displacement set -- never off
     # the bbox.
+    walked = {}
+
     def cands_within(tmax):
         out = []
-        for C in _group_elements(lets, tmax=tmax):
+        walked['tmax'] = tmax
+        walked['elements'] = _group_elements(lets, tmax=tmax)
+        for C in walked['elements']:
             R = C[:3, :3]
             if not np.allclose(np.abs(R) @ np.ones(3), np.ones(3),
                                atol=1e-9):
@@ -3300,6 +3322,74 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
             steps.append(got)
         return np.asarray(steps, dtype=float)
 
+    def assemble(placed):
+        placed = dedupe_placements(Vp, placed)
+        for t in (base, 2.0 * base, 5.0 * base):
+            W, wf = assemble_orbit(Vp, faces, placed, t)
+            if fe_orbit_ok(W, wf):
+                return W, wf
+        return None
+
+    def sublattice_block(lat):
+        """The last resort: the cell's own lattice is a SUBLATTICE of
+        the group's translations.  Brakke's pseudo-batwing is the case:
+        its letters carry unit translations along x, y and z (and his
+        datafile steps by them to show "two cubes"), yet the 12-copy
+        cell never meets its unit translate -- every block of unit
+        cubes comes out as exactly two disjoint, interpenetrating
+        sheets.  The translates that DO weld are the face diagonals
+        (1, 1, 0): the sheet's lattice is face-centred, index 2 in the
+        cubic one, and the other parity of cubes holds a second,
+        separate copy of the surface.
+
+        So keep, shortest first, the pure translations whose two-cell
+        block welds, until three are independent; then fill the
+        requested box of group cells (in `lat` units, so the counts
+        still mean cubes along x/y/z) with just the sites that lattice
+        reaches.  A box too thin to hold two such sites (2x1x1 holds
+        one) is laid as a slab along the sublattice basis instead.
+        """
+        seen, keep = set(), []
+        tmax = 2.5 * span
+        ts = _pure_translations(
+            lets, tmax=tmax,
+            elements=(walked['elements'] if walked.get('tmax', 0.0) >= tmax
+                      else None))
+        for v in sorted(ts,
+                        key=lambda v: float(np.linalg.norm(v))):
+            # v and -v give isometric two-cell blocks: test one sign
+            s = v if v[int(np.argmax(np.abs(v)))] > 0.0 else -v
+            k = tuple(np.round(s, 6))
+            if k in seen:
+                continue
+            seen.add(k)
+            if keep and float(np.linalg.svd(np.asarray(keep + [s]),
+                                            compute_uv=False)[-1]) <= 1e-6:
+                continue
+            T = np.eye(4)
+            T[:3, 3] = s
+            if welds(list(mats) + [T @ M for M in mats]):
+                keep.append(s)
+                if len(keep) == 3:
+                    break
+        if len(keep) < 3:
+            return None
+        S = np.asarray(keep, dtype=float)
+        Sinv = np.linalg.inv(S.T)
+        box = [lat.T @ np.array(ijk, float) for ijk in itertools.product(
+            range(cu), range(cv), range(cw))]
+        sites = [p for p in box
+                 if np.allclose(Sinv @ p, np.round(Sinv @ p), atol=1e-6)]
+        if len(sites) < 2:
+            sites = [S.T @ np.array(ijk, float) for ijk in
+                     itertools.product(range(cu), range(cv), range(cw))]
+        placed = []
+        for p in sites:
+            T = np.eye(4)
+            T[:3, 3] = p
+            placed.extend(T @ M for M in mats)
+        return assemble(placed)
+
     # The world axes first -- with the bbox extents as the length
     # scale, exactly the historical search, which is the right frame
     # for every axis-aligned lattice in the catalog.  Only when that
@@ -3321,8 +3411,8 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
         if reach2 > reach:
             cands = cands_within(reach2 + 2.0 * span)
         steps = gate_steps(lat, cands)
-    if steps is None:
-        return None
+        if steps is None:
+            return sublattice_block(lat)
     # cell (i, j, k) sits at i*s1 + j*s2 + k*s3; the element laying it
     # is any candidate whose displacement is that integer combination.
     try:
@@ -4223,6 +4313,21 @@ def _selftest():
     ok &= good
     print(f"plateau: batwing loop reaches its corners {has}, free edges "
           f"inside the cell {free} {'OK' if good else 'FAIL'}")
+
+    # Brakke's pseudo-batwing tiles on a face-centred SUBLATTICE of its
+    # unit translations (a unit translate is a second, disjoint sheet):
+    # a 2x2x2 request must lay 4 welded cells, one sheet -- it used to
+    # be refused and fall back to the lone cell.
+    Vp, Qp = fe_cell_patch('BRAKKE_PSEUDO_BATWING', m=24, rings=4)
+    one = fe_cell_assemble('BRAKKE_PSEUDO_BATWING', Vp, Qp)
+    blk = fe_cell_tile_group('BRAKKE_PSEUDO_BATWING', Vp, Qp, (2, 2, 2))
+    good = (one is not None and blk is not None
+            and len(blk[1]) == 4 * len(one[1])
+            and _orbit_defects(*blk) == (0, 0, 1))
+    ok &= good
+    print(f"plateau: pseudo-batwing 2x2x2 block "
+          f"{None if blk is None else (len(blk[1]), _orbit_defects(*blk))} "
+          f"{'OK' if good else 'FAIL'}")
 
     # mesh_area on a unit square split into two triangles is exactly 1.
     Vs = np.array([[0.0, 0, 0], [1.0, 0, 0], [1.0, 1.0, 0], [0.0, 1.0, 0]])
