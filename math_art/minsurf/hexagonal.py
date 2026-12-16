@@ -4094,7 +4094,10 @@ def _array_cell(V, Q, basis, counts):
 # version 12: word-assembled cells and their arrays weld the seams by
 # distance (`_seam_weld`) instead of by rounding, which left F-RD's
 # cell in 9-33 pieces.
-@_geom_cache.memoise(version=12, extra=_spec_state)
+# version 13: a group-tiled block whose cells meet only at their tips
+# falls back to the region route (plateau `fe_cell_tile_group`), which
+# is what joins R-II's diamond cells through their half-turn images.
+@_geom_cache.memoise(version=13, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT

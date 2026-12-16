@@ -3931,12 +3931,30 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
                     placed.append(g @ M)
     placed = dedupe_placements(np.asarray(Vpatch, float), placed)
     base = float(spec.get('tol', 1e-4) or 1e-4)
+    got = None
     for t in (base, 2.0 * base, 5.0 * base):
         W, wf = assemble_orbit(np.asarray(Vpatch, float),
                                [tuple(f) for f in quads], placed, t)
         if fe_orbit_ok(W, wf):
-            return W, wf
-    return None
+            got = (W, wf)
+            break
+    # The step gate is lenient -- a few cells (Triplane 0) are genuinely
+    # pinched, four sheets meeting at a point -- so a block of cells
+    # that meet only at their TIPS passes it too.  Schoen R-II is the
+    # case: its cell is a diamond-shaped slab rimmed by half-turn axes
+    # running along (1, +-1, 0), so every candidate step along x or y
+    # (a translate, or a rotation through a tip) joins the neighbour at
+    # a tip alone, while the cells that share its rim are its half-turn
+    # images, displaced diagonally, which this axis search never sees.
+    # Such a block is not one sheet through shared edges; the region
+    # route -- every patch image inside the block -- supplies the
+    # half-turn copies, and is kept when it is.
+    if got is not None and _orbit_defects(got[0], got[1],
+                                          strict=True)[2] != 1:
+        reg = region_block(np.asarray(steps, dtype=float))
+        if reg is not None:
+            return reg
+    return got
 
 
 def _fe_cell_block(key, counts, r, snap):
