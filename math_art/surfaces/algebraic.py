@@ -2347,7 +2347,7 @@ THIN_REMESH = 4
 
 
 @_geom_cache.memoise(version=6)
-def _raw_algebraic(kind, res, mu, clip, fold, refine, thin_layers=True,
+def _raw_algebraic(kind, res, mu, clip, fold, refine, thin_layers=False,
                    **params):
     """The clipped level set in the preset's own coordinates.
     `thin_layers` runs the extractor's thin-layer pass (THIN_REMESH);
@@ -2376,7 +2376,7 @@ def _fit_cube(verts):
 
 
 def build_algebraic(kind, res, mu=1.3, clip=0.0, scale=1.0, fold=3,
-                    refine=1, thin_layers=True, with_normals=False,
+                    refine=1, thin_layers=False, with_normals=False,
                     **params):
     """Mesh the zero level set of a preset. Returns (verts, tris).
 
@@ -2754,7 +2754,7 @@ def _in_region(P, shape, r, margin=0.0):
 def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
                              fold=3, refine=1, exact_nodes=True,
                              check_pieces=False, with_pieces=True,
-                             with_curves=True, thin_layers=True,
+                             with_curves=True, thin_layers=False,
                              **params):
     """`build_algebraic` plus everything the singular-point engine adds.
 
@@ -2818,7 +2818,7 @@ def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
 @_geom_cache.memoise(version=10)
 def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
                    check_pieces, with_pieces, with_curves,
-                   thin_layers=True, **params):
+                   thin_layers=False, **params):
     sp_mod = _singular()
     shape, r = _clip_of(kind, clip, **params)
     field = _field_of(kind, mu, fold, **params)

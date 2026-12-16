@@ -427,14 +427,13 @@ if _IN_BLENDER:
                         "and cusps sharpen accordingly; triangle "
                         "count roughly quadruples per step")
         thin_layers: BoolProperty(
-            name="Thin Layers", default=True,
+            name="Thin Layers", default=False,
             description="Also mesh sheets that run closer together "
                         "than a sampling cell, which the plain sampling "
                         "cannot see -- such as between the flat nodes of "
                         "the van Straten octics, where whole patches "
-                        "otherwise go missing. Off meshes faster, "
-                        "typically one and a half to two and a half "
-                        "times")
+                        "otherwise go missing. Meshing takes typically "
+                        "one and a half to two and a half times as long")
         scale: FloatProperty(
             name="Scale", default=1.0, min=0.01, max=100.0,
             description="Overall size of the result")
