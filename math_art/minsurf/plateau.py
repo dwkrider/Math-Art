@@ -3132,6 +3132,29 @@ def _pure_translations(lets, tmax, depth=12, elements=None):
     return out
 
 
+def _near_mask(A, B, r):
+    """Which of the points B lie within about `r` of some point of A.
+
+    Voxel hashing at size r -- a B point counts when any A point shares
+    its voxel or a neighbouring one, so "within" means up to ~3.5 r.
+    Pure numpy, no spatial-index dependency in the shipped package.
+    """
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    if not len(A) or not len(B) or r <= 0.0:
+        return np.zeros(len(B), dtype=bool)
+    lo = np.minimum(A.min(0), B.min(0)) - 2.0 * r
+    ka = np.floor((A - lo) / r).astype(np.int64)
+    kb = np.floor((B - lo) / r).astype(np.int64)
+    n = int(max(ka.max(), kb.max())) + 3
+    code = lambda k: (k[:, 0] * n + k[:, 1]) * n + k[:, 2]
+    occ = np.unique(code(ka))
+    near = np.zeros(len(B), dtype=bool)
+    for off in itertools.product((-1, 0, 1), repeat=3):
+        near |= np.isin(code(kb + np.asarray(off)), occ)
+    return near
+
+
 def _lattice_basis(lets, tmax, depth=12):
     """The translation lattice of the cell's letters, as three rows.
 
@@ -3267,6 +3290,69 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
     base = float(spec.get('tol', 1e-4) or 1e-4)
     Vp = np.asarray(Vpatch, float)
     faces = [tuple(f) for f in quads]
+    edge_h = float(np.median([np.linalg.norm(Vp[f[i]] - Vp[f[i - 1]])
+                              for f in faces[:200] for i in range(len(f))
+                              if f[i] != f[i - 1]]))
+
+    # The cell, welded once, and its open boundary -- for the overlap
+    # test below.
+    cellpts, cellf = assemble_orbit(Vp, faces, list(mats), base)
+    cellpts = np.asarray(cellpts, dtype=float)
+    _ec = {}
+    for f in cellf:
+        for t in range(len(f)):
+            x, y = f[t], f[t - 1]
+            if x != y:
+                e = (x, y) if x < y else (y, x)
+                _ec[e] = _ec.get(e, 0) + 1
+    cellrim = cellpts[sorted({v for e, c in _ec.items() if c == 1
+                              for v in e})]
+
+    def neighbour_ok(G):
+        """Does the cell placed under `G` join this one as a NEIGHBOUR?
+
+        Welding into one clean sheet is necessary but not enough: the
+        weld test sees shared vertices and edges, and two copies of the
+        surface lying ON each other share neither when they are sampled
+        differently.  Brakke's pseudo-batwing is the case -- every unit
+        step, translation or rotated, lays 13-17% of the neighbour over
+        the cell, the overhang of a cell that is really a face-centred
+        tile two cubes in volume, while the weld gate passed it as one
+        sheet.  A true neighbour touches the cell only along the seam --
+        the cell's open boundary -- so what is measured is the share of
+        the neighbour's samples lying on the cell (within about a sample
+        spacing) AWAY from that boundary.  Overlapping placements put
+        several percent there; true neighbours, a fraction of one.
+        """
+        if not welds(list(mats) + [G @ M for M in mats]):
+            return False
+        return not lies_on(G)
+
+    def lies_on(G):
+        """Does the cell placed under G lie on this one, away from the
+        seam?  (See `neighbour_ok`.)"""
+        B = cellpts @ G[:3, :3].T + G[:3, 3]
+        on = _near_mask(cellpts, B, 0.5 * edge_h)
+        seam = _near_mask(cellrim, B, 1.5 * edge_h)
+        return float(np.mean(on & ~seam)) > 0.01
+
+    def pair_state(G):
+        """None when the cell and its image under G overlap or tangle
+        (duplicated faces, over-shared edges, or lying on each other);
+        otherwise whether the two TOUCH -- weld into one piece.  A true
+        lattice translation need not touch: the cell can reach that
+        neighbour only through a third (Schoen's C(D) cell meets none of
+        its (2, -2, 0) translates directly), and the finished block is
+        what is checked for being one sheet."""
+        if lies_on(G):
+            return None
+        placed = dedupe_placements(Vp, list(mats) + [G @ M for M in mats])
+        for t in (base, 2.0 * base, 5.0 * base):
+            W, wf = assemble_orbit(Vp, faces, placed, t)
+            dup, over, comps = _orbit_defects(W, wf)
+            if dup == 0 and over == 0:
+                return comps == 1
+        return None
 
     def welds(placements):
         placements = dedupe_placements(Vp, placements)
@@ -3309,7 +3395,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
             got = None
             for cand in sorted(by_step):
                 d, C = by_step[cand]
-                if welds(list(mats) + [C @ M for M in mats]):
+                if neighbour_ok(C):
                     # step vector along +u regardless of which of the
                     # two mirror-image candidates the gate happened to
                     # test: C itself carries the pair {cell, C^-1 cell}
@@ -3331,22 +3417,18 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
         return None
 
     def sublattice_block(lat):
-        """The last resort: the cell welds to only a SUBLATTICE of the
-        group's translations.  Brakke's pseudo-batwing was the case
-        before its contour's two swallowtails were trimmed: its letters
-        carry unit translations along x, y and z, yet the 12-copy cell
-        never met its unit translate -- every block of unit cubes came
-        out as exactly two disjoint, interpenetrating sheets -- while
-        the face-diagonal translates (1, 1, 0) welded into one.  A cell
-        in that state still deserves a tiling rather than a silent
-        fall-back to one cell, so the route stays.
+        """The cell's own lattice is a SUBLATTICE of the group's
+        translations -- face-centred inside the cubic lattice the letters
+        carry.  Brakke's pseudo-batwing and Schwarz D are the cases: a
+        unit step, plain or rotated, lays the neighbour ON the cell (the
+        cell is a face-centred tile two cubes in volume, and overhangs
+        any one cube), which `neighbour_ok` refuses, while the face
+        diagonals (1, 1, 0) join it along the seam alone.
 
-        So keep, shortest first, the pure translations whose two-cell
-        block welds, until three are independent; then fill the
-        requested box of group cells (in `lat` units, so the counts
-        still mean cubes along x/y/z) with just the sites that lattice
-        reaches.  A box too thin to hold two such sites (2x1x1 holds
-        one) is laid as a slab along the sublattice basis instead.
+        So keep, shortest first, the pure translations that pass
+        `neighbour_ok`, until three are independent, and lay the cell on
+        that lattice's sites within the requested box of group cells
+        (in `lat` units, so the counts still mean cubes along x/y/z).
         """
         seen, keep = set(), []
         tmax = 2.5 * span
@@ -3354,40 +3436,65 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200):
             lets, tmax=tmax,
             elements=(walked['elements'] if walked.get('tmax', 0.0) >= tmax
                       else None))
-        for v in sorted(ts,
-                        key=lambda v: float(np.linalg.norm(v))):
+        touching, apart = [], []
+        for v in sorted(ts, key=lambda v: float(np.linalg.norm(v))):
             # v and -v give isometric two-cell blocks: test one sign
             s = v if v[int(np.argmax(np.abs(v)))] > 0.0 else -v
             k = tuple(np.round(s, 6))
             if k in seen:
                 continue
             seen.add(k)
+            if len(seen) > 40:
+                break
+            T = np.eye(4)
+            T[:3, 3] = s
+            state = pair_state(T)
+            if state is not None:
+                (touching if state else apart).append(s)
+        # A basis from the touching translates first -- they make the
+        # block's seams -- topped up with clean non-touching ones when
+        # the touching ones span only a plane (Disphenoid B 67: its
+        # touching translates (4,4,0), (4,0,-4) and (0,4,4) are
+        # dependent).
+        for s in touching + apart:
             if keep and float(np.linalg.svd(np.asarray(keep + [s]),
                                             compute_uv=False)[-1]) <= 1e-6:
                 continue
-            T = np.eye(4)
-            T[:3, 3] = s
-            if welds(list(mats) + [T @ M for M in mats]):
-                keep.append(s)
-                if len(keep) == 3:
-                    break
+            keep.append(s)
+            if len(keep) == 3:
+                break
         if len(keep) < 3:
             return None
         S = np.asarray(keep, dtype=float)
         Sinv = np.linalg.inv(S.T)
+        # Every sublattice site on the corners and faces of a box of
+        # (count + 1) group sites per axis: "n cells" is n CONVENTIONAL
+        # cubes of the centred lattice, the way a face-centred crystal
+        # is drawn -- 14 cells for 2x2x2, a symmetric cube -- rather than
+        # the half of an n-site box the sublattice happens to reach (a
+        # lopsided tetrahedron of 4).  The block is checked to be
+        # one sheet when laid.
         box = [lat.T @ np.array(ijk, float) for ijk in itertools.product(
-            range(cu), range(cv), range(cw))]
+            range(cu + 1), range(cv + 1), range(cw + 1))]
         sites = [p for p in box
                  if np.allclose(Sinv @ p, np.round(Sinv @ p), atol=1e-6)]
-        if len(sites) < 2:
+        if len(sites) < 2 or len(sites) * len(mats) > max_placements:
             sites = [S.T @ np.array(ijk, float) for ijk in
                      itertools.product(range(cu), range(cv), range(cw))]
-        placed = []
-        for p in sites:
-            T = np.eye(4)
-            T[:3, 3] = p
-            placed.extend(T @ M for M in mats)
-        return assemble(placed)
+        def lay(sites):
+            placed = []
+            for p in sites:
+                T = np.eye(4)
+                T[:3, 3] = p
+                placed.extend(T @ M for M in mats)
+            return assemble(placed)
+
+        got = lay(sites)
+        if got is None:
+            # the box cut the sheet apart: the slab along the basis
+            got = lay([S.T @ np.array(ijk, float) for ijk in
+                       itertools.product(range(cu), range(cv), range(cw))])
+        return got
 
     # The world axes first -- with the bbox extents as the length
     # scale, exactly the historical search, which is the right frame
@@ -4313,15 +4420,17 @@ def _selftest():
     print(f"plateau: batwing loop reaches its corners {has}, free edges "
           f"inside the cell {free} {'OK' if good else 'FAIL'}")
 
-    # Brakke's pseudo-batwing: with the swallowtails trimmed from its
-    # contour (they were the pinwheel creases at its three-fold
-    # points) a 2x2x2 request must lay all 8 cells as one welded sheet
-    # -- it used to be refused and fall back to the lone cell.
+    # Brakke's pseudo-batwing is a face-centred tile two cubes in
+    # volume: a unit step lays the neighbour ON the cell, which the weld
+    # gate alone passed (overlapping sheets share no edges).  A 2x2x2
+    # request must lay the 14 sites of a conventional face-centred cube
+    # as one welded sheet -- it used to fall back to the lone cell, and
+    # then to lay 8 cells overlapping.
     Vp, Qp = fe_cell_patch('BRAKKE_PSEUDO_BATWING', m=24, rings=4)
     one = fe_cell_assemble('BRAKKE_PSEUDO_BATWING', Vp, Qp)
     blk = fe_cell_tile_group('BRAKKE_PSEUDO_BATWING', Vp, Qp, (2, 2, 2))
     good = (one is not None and blk is not None
-            and len(blk[1]) == 8 * len(one[1])
+            and len(blk[1]) == 14 * len(one[1])
             and _orbit_defects(*blk) == (0, 0, 1))
     ok &= good
     print(f"plateau: pseudo-batwing 2x2x2 block "
