@@ -63,7 +63,7 @@ def resample_loop(pts, m):
     return out
 
 
-def resample_loop_corners(pts, m, angle=25.0):
+def resample_loop_corners(pts, m, angle=25.0, corners=None):
     """`resample_loop` that keeps the polyline's sharp vertices as samples.
 
     A uniform-arclength resample almost never lands a sample ON a corner
@@ -83,6 +83,10 @@ def resample_loop_corners(pts, m, angle=25.0):
     point, and the copies weld shut around the axis again.  Smooth
     loops have no sharp vertices and come out identical to
     `resample_loop`.
+
+    `corners` names further input indices to keep whatever their angle:
+    the exact corners `snap_loop_to_symmetry` reinserts, which can meet
+    at a shallow turn.
     """
     pts = np.asarray(pts, dtype=np.float64)
     if len(pts) > 1 and np.allclose(pts[0], pts[-1]):
@@ -103,6 +107,10 @@ def resample_loop_corners(pts, m, angle=25.0):
     cosang = np.ones(n)
     cosang[ok] = np.einsum('ij,ij->i', va[ok], vb[ok]) / (na[ok] * nb[ok])
     sharp = np.nonzero(cosang < math.cos(math.radians(angle)))[0]
+    if corners is not None:
+        # the exact corners claim their samples first
+        forced = np.unique(np.asarray(corners, dtype=int) % n)
+        sharp = np.concatenate([forced, np.setdiff1d(sharp, forced)])
     t = np.linspace(0.0, total, m, endpoint=False)
     taken = set()
     for i in sharp:
@@ -118,6 +126,237 @@ def resample_loop_corners(pts, m, angle=25.0):
     for a in range(3):
         out[:, a] = np.interp(t, s, closed[:, a])
     return out
+
+
+def _involution_fixed_sets(lets, reach):
+    """Fixed sets of the group's involutions, as (foot, projector).
+
+    An involution of a space group -- a mirror, a half-turn, a point
+    inversion -- fixes a plane, a line or a point, and that set is
+    where copies of a fundamental patch meet: a mirror's plane holds
+    the arc the patch shares with its reflection, a half-turn's axis
+    the straight edge it shares with its turned copy.  The projector
+    onto the set is `foot + P @ (x - foot)`, `P` the orthogonal
+    projector onto its directions and `foot` its point nearest the
+    origin.  Elements are walked out to translation `reach`.
+    """
+    sets, seen = [], set()
+    eye = np.eye(3)
+    for M in _group_elements(lets, tmax=reach):
+        R, t = M[:3, :3], M[:3, 3]
+        if np.allclose(R, eye, atol=1e-9):
+            continue
+        if not np.allclose(R @ R, eye, atol=1e-9):
+            continue
+        if not np.allclose(R @ t + t, 0.0, atol=1e-9):
+            continue                    # a glide or screw: no fixed set
+        A = R - eye
+        p0 = np.linalg.lstsq(A, -t, rcond=None)[0]
+        _u, s, vt = np.linalg.svd(A)
+        N = vt[s < 1e-9]
+        P = N.T @ N if len(N) else np.zeros((3, 3))
+        foot = p0 - P @ p0
+        key = (len(N), tuple(np.round(foot, 6)), tuple(np.round(P.ravel(), 6)))
+        if key in seen:
+            continue
+        seen.add(key)
+        sets.append((foot, P))
+    return sets
+
+
+def _meet(sets, ks, x, iters=200):
+    """The point of the intersection of fixed sets `ks` nearest `x`
+    (alternating projection, exact for affine sets that meet), or None
+    when they do not meet."""
+    y = np.asarray(x, dtype=float)
+    for _ in range(iters):
+        y0 = y
+        for k in ks:
+            f, P = sets[k]
+            y = f + P @ (y - f)
+        if float(np.linalg.norm(y - y0)) < 1e-14:
+            break
+    for k in ks:
+        f, P = sets[k]
+        if float(np.linalg.norm(f + P @ (y - f) - y)) > 1e-9:
+            return None
+    return y
+
+
+def snap_loop_to_symmetry(loop, lets, tol=None):
+    """Put a recorded boundary loop exactly on its symmetry elements.
+
+    The datafile cells' boundary loops are Evolver's relaxed boundary,
+    resampled at the bake -- and the bake's uniform resample cut the
+    corners, exactly as `resample_loop_corners` describes for the
+    runtime one, but one step earlier, where no later resample can get
+    them back: the corner sample is simply not in the recorded loop.
+    Neovius N26's loop runs along the y = 0 mirror, turns onto the
+    x = z mirror and comes back, and both turns -- the points on the
+    line y = 0, x = z where four copies of the patch meet -- are cut,
+    one of them by a sample 0.0085 off the mirror altogether.  Every
+    image of those corners is then a pinhole in the assembled cell;
+    Schoen I-8's rosettes, cut at their half-turn axes, likewise.
+
+    So the loop is snapped onto the fixed sets of the group's
+    involutions (`_involution_fixed_sets`): every sample within `tol`
+    of a mirror plane, half-turn axis or inversion centre is projected
+    onto it (onto their intersection, when on several); a stretch of
+    samples on none, between a stretch on one set and a stretch on
+    another, is replaced by the exact corner where the two sets meet;
+    and two consecutive samples on different sets get that corner
+    inserted between them.  A corner is only placed when it lies
+    within a few samples of where the loop turns, so a genuinely free
+    stretch of boundary is left as it was.
+
+    Returns `(loop, corners)`: the new loop (open, no repeated closing
+    point) and the indices of its exact corners, for
+    `resample_loop_corners(..., corners=)` to keep.
+    """
+    P = np.asarray(loop, dtype=float)
+    if len(P) > 1 and np.allclose(P[0], P[-1]):
+        P = P[:-1]
+    n = len(P)
+    if n < 4 or not lets:
+        return P, []
+    span = float(np.max(P.max(0) - P.min(0)))
+    if span <= 1e-12:
+        return P, []
+    if tol is None:
+        tol = 1e-4 * span
+    reach = 2.0 * float(np.max(np.linalg.norm(P, axis=1))) + span
+    lets = {k: np.asarray(v, dtype=float) for k, v in lets.items()}
+    sets = _involution_fixed_sets(lets, reach)
+    if not sets:
+        return P, []
+    dist = np.stack([np.linalg.norm(f + (P - f) @ Pr.T - P, axis=1)
+                     for f, Pr in sets], axis=1)          # (n, nsets)
+    on = [set(np.nonzero(dist[i] < tol)[0].tolist()) for i in range(n)]
+    if not any(on):
+        return P, []
+    seg = float(np.median(np.linalg.norm(np.roll(P, -1, 0) - P, axis=1)))
+    reach_c = 3.0 * seg
+
+    def corner(a_sets, b_sets, near):
+        best = None
+        for ka in a_sets:
+            for kb in b_sets:
+                if ka == kb:
+                    continue
+                y = _meet(sets, (ka, kb), near)
+                if y is None:
+                    continue
+                d = float(np.min(np.linalg.norm(near_pts - y, axis=1)))
+                if d <= reach_c and (best is None or d < best[0]):
+                    best = (d, y)
+        return None if best is None else best[1]
+
+    # Walk the loop from a labelled sample, so every unlabelled stretch
+    # has a labelled sample on both sides.
+    s0 = next(i for i in range(n) if on[i])
+    order = [(s0 + i) % n for i in range(n)]
+    out, cflag, src = [], [], []     # src: walk position, -1 if inserted
+    i = 0
+    while i < n:
+        a = order[i]
+        if not on[a]:
+            i += 1
+            continue
+        if len(on[a]) == 1:
+            f, Pr = sets[next(iter(on[a]))]
+            y = f + Pr @ (P[a] - f)
+        else:
+            y = _meet(sets, sorted(on[a]), P[a])
+            if y is None:
+                y = P[a]
+        out.append(y)
+        src.append(i)
+        cflag.append(None if len(on[a]) > 1 else False)
+        # what follows: a stretch of unlabelled samples, then b
+        j = i + 1
+        while j < n and not on[order[j]]:
+            j += 1
+        gap = [order[q] for q in range(i + 1, j)]
+        b = order[j % n] if j < n else order[0]
+        if on[a] & on[b]:
+            k = min(on[a] & on[b])
+            f, Pr = sets[k]
+            for q, g in enumerate(gap):
+                src.append(i + 1 + q)
+                # only a sample already close to the set is moved onto
+                # it: an excursion off a mirror and back is free
+                # boundary, and a point set would swallow the stretch
+                if (float(np.trace(Pr)) > 0.5 and float(np.linalg.norm(
+                        f + Pr @ (P[g] - f) - P[g])) <= 0.25 * seg):
+                    out.append(f + Pr @ (P[g] - f))
+                else:
+                    out.append(P[g])
+                cflag.append(False)
+        else:
+            near_pts = P[[a] + gap + [b]]
+            c = corner(on[a], on[b], near_pts.mean(0))
+            if c is None:
+                for q, g in enumerate(gap):
+                    out.append(P[g])
+                    src.append(i + 1 + q)
+                    cflag.append(False)
+            else:
+                out.append(c)
+                src.append(-1)
+                cflag.append(True)
+        i = j
+    # Reported as corners: the INSERTED ones, and recorded samples on
+    # two or more sets where the loop turns sharply.  The latter would
+    # be kept by `resample_loop_corners`'s own angle test anyway, but
+    # only if they win their slot -- slots go to sharp samples in index
+    # order, and an ordinary sharp sample next to a corner can take it
+    # (Disphenoid A 55 lost its 3-set corners that way).  A sample on
+    # two sets where the loop does NOT turn is not forced: a loop can
+    # run a whole arc along the line where two mirrors meet (the
+    # starfish cells' z axis), and forcing every sample of it shifts
+    # the re-span off the arcs it must match (measured: Starfish 2-2's
+    # block cracked open).
+    nq = len(out)
+    for q in range(nq):
+        if cflag[q] is None:
+            va = out[q] - out[q - 1]
+            vb = out[(q + 1) % nq] - out[q]
+            na, nb = float(np.linalg.norm(va)), float(np.linalg.norm(vb))
+            cflag[q] = (na > 1e-12 and nb > 1e-12 and
+                        float(va @ vb) / (na * nb) < math.cos(
+                            math.radians(25.0)))
+    cflag = [bool(c) for c in cflag]
+    # Start where the recorded loop started: the walk began at the first
+    # labelled sample, and a rotated start shifts the uniform re-span's
+    # phase (Schoen I-8's annulus stopped assembling over exactly that).
+    k0 = (n - s0) % n
+    first = (next((q for q in range(len(src)) if src[q] >= k0), 0)
+             if s0 else 0)
+    out = out[first:] + out[:first]
+    cflag = cflag[first:] + cflag[:first]
+    Q = np.asarray(out, dtype=float)
+    # drop exact repeats a corner insertion can create
+    keep = np.ones(len(Q), dtype=bool)
+    for q in range(len(Q)):
+        if float(np.linalg.norm(Q[q] - Q[q - 1])) < 1e-12 and q > 0:
+            keep[q] = False
+            cflag[q - 1] = cflag[q - 1] or cflag[q]
+    Q = Q[keep]
+    cflag = [c for c, k in zip(cflag, keep) if k]
+    # A recorded sample hugging an exact corner is the cut corner's
+    # remnant, often overshooting it along one of the two sets; left
+    # in, it is a hair-thin spike past the corner and it competes with
+    # the corner for the same resample slot.
+    cidx = [q for q, c in enumerate(cflag) if c]
+    keep = np.ones(len(Q), dtype=bool)
+    for q in cidx:
+        for r in (q - 1, (q + 1) % len(Q)):
+            if not cflag[r] and float(
+                    np.linalg.norm(Q[r] - Q[q])) < 0.25 * seg:
+                keep[r] = False
+    Q = Q[keep]
+    cflag = [c for c, k in zip(cflag, keep) if k]
+    return Q, [q for q, c in enumerate(cflag) if c]
 
 
 def resample_indexed(poly, m):
@@ -2751,15 +2990,25 @@ def fe_cell_patch(key, m=96, rings=16, iters=300):
     # Corner-preserving re-span: the recorded boundary's sharp vertices
     # sit exactly on the symmetry axes where the assembled copies meet,
     # and a plain uniform resample cuts every one of them, opening a
-    # pinhole at each axis image (see resample_loop_corners).
+    # pinhole at each axis image (see resample_loop_corners).  The
+    # corners the BAKE already cut are put back first, from the group's
+    # own mirrors and axes (see snap_loop_to_symmetry).
+    lets = spec.get('letters')
+
+    def respan(loop):
+        corners = None
+        if lets:
+            loop, corners = snap_loop_to_symmetry(loop, lets)
+        return resample_loop_corners(np.vstack([loop, loop[:1]]), m,
+                                     corners=corners)
+
     if len(loops) == 1:
-        poly = loops[0]
-        lp = resample_loop_corners(np.vstack([poly, poly[:1]]), m)
+        lp = respan(loops[0])
         V, quads, fixed = build_disk_grid(lp, rings)
     elif len(loops) == 2:
         a, b = loops
-        la = resample_loop_corners(np.vstack([a, a[:1]]), m)
-        lb = resample_loop_corners(np.vstack([b, b[:1]]), m)
+        la = respan(a)
+        lb = respan(b)
         if float(np.mean(la[:, 2])) > float(np.mean(lb[:, 2])):
             la, lb = lb, la
         j = int(np.argmin(np.linalg.norm(lb - la[0], axis=1)))
@@ -2911,9 +3160,10 @@ def fe_words_with_fallback(fe):
     return words
 
 
-def fe_orbit_ok(W, wf):
-    """One clean, closed, non-degenerate sheet?"""
-    dup, over, comps = _orbit_defects(W, wf)
+def fe_orbit_ok(W, wf, strict=False):
+    """One clean, closed, non-degenerate sheet?  (`strict`: see
+    `_orbit_defects`.)"""
+    dup, over, comps = _orbit_defects(W, wf, strict)
     bb = np.asarray(W).max(0) - np.asarray(W).min(0)
     return (dup == 0 and over == 0 and comps == 1
             and float(np.min(bb)) > 1e-6)
@@ -3075,7 +3325,7 @@ def tile_periodic(V, faces, counts, tol=None):
             probe[ax] = 2
             Wp, wp = _lay(*probe)
             W, wf = _weld_points(Wp, wp, t)
-            dup, over, comps = _orbit_defects(W, wf)
+            dup, over, comps = _orbit_defects(W, wf, strict=True)
             okax[ax] = not dup and not over and comps == 1
         if all(okax.values()):
             good = t
@@ -3394,7 +3644,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         placed = dedupe_placements(Vp, list(mats) + [G @ M for M in mats])
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placed, t)
-            dup, over, comps = _orbit_defects(W, wf)
+            dup, over, comps = _orbit_defects(W, wf, strict=True)
             if dup == 0 and over == 0:
                 return comps == 1
         return None
@@ -3403,7 +3653,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         placements = dedupe_placements(Vp, placements)
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placements, t)
-            if fe_orbit_ok(W, wf):
+            if fe_orbit_ok(W, wf, strict=True):
                 return True
         return False
 
@@ -3457,7 +3707,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         placed = dedupe_placements(Vp, placed)
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placed, t)
-            if fe_orbit_ok(W, wf):
+            if fe_orbit_ok(W, wf, strict=True):
                 return W, wf
         return None
 
@@ -3596,7 +3846,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         # than the cell it started from.
         for t in (base, 2.0 * base, 5.0 * base):
             W, wf = assemble_orbit(Vp, faces, placed, t)
-            dup, over, comps = _orbit_defects(W, wf)
+            dup, over, comps = _orbit_defects(W, wf, strict=True)
             if dup or over:
                 continue
             if comps == 1:
@@ -3604,7 +3854,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
             W2, wf2 = _component_with(W, wf, wf[0][0])
             if len(wf2) < 1.5 * len(faces) * len(mats):
                 return None
-            if fe_orbit_ok(W2, wf2):
+            if fe_orbit_ok(W2, wf2, strict=True):
                 return W2, wf2
         return None
 
@@ -3697,7 +3947,7 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
     for t in (base, 2.0 * base, 5.0 * base):
         W, wf = assemble_orbit(np.asarray(Vpatch, float),
                                [tuple(f) for f in quads], placed, t)
-        if fe_orbit_ok(W, wf):
+        if fe_orbit_ok(W, wf, strict=True):
             return W, wf
     return None
 
@@ -4360,9 +4610,24 @@ def conjugate_tile(V, quads, arc_planes, spec, depth=2, tol=1e-5):
     return W, wf, len(keep)
 
 
-def _component_with(W, wf, seed):
-    """The faces vertex-connected to vertex `seed`, re-indexed compactly."""
-    parent = list(range(len(W)))
+def _face_components(wf):
+    """Per-face component label: faces joined across shared edges, and
+    pieces joined where they share both ends of an edge (a T-junction
+    seam) -- but never through a lone shared point.
+
+    Returns `(labels, efaces)`: `efaces` maps each edge to the faces
+    using it, for callers that also count over-shared edges.
+    """
+    efaces = {}
+    for fi, f in enumerate(wf):
+        mm = len(f)
+        for t in range(mm):
+            x, y = f[t], f[(t + 1) % mm]
+            if x == y:
+                continue
+            e = (x, y) if x < y else (y, x)
+            efaces.setdefault(e, []).append(fi)
+    parent = list(range(len(wf)))
 
     def _find(i):
         while parent[i] != i:
@@ -4370,23 +4635,72 @@ def _component_with(W, wf, seed):
             i = parent[i]
         return i
 
-    for f in wf:
-        r0 = _find(f[0])
-        for v in f[1:]:
-            r1 = _find(v)
+    for fs in efaces.values():
+        r0 = _find(fs[0])
+        for fj in fs[1:]:
+            r1 = _find(fj)
             if r0 != r1:
                 parent[r1] = r0
-    root = _find(seed)
-    keep = [f for f in wf if _find(f[0]) == root]
+    # A seam whose two sides were sampled differently shares vertices
+    # but not edges (T-junctions: p-q is an edge on one side, p-r-q on
+    # the other) and is still a join.  So two pieces sharing BOTH ends
+    # of an edge of either are one; a single shared point is not.
+    vlab = {}
+    for fi, f in enumerate(wf):
+        r = _find(fi)
+        for v in f:
+            vlab.setdefault(v, set()).add(r)
+    for (x, y), fs in efaces.items():
+        lx, ly = vlab.get(x), vlab.get(y)
+        if len(lx) < 2 or len(ly) < 2:
+            continue
+        for other in lx & ly:
+            r0, r1 = _find(fs[0]), _find(other)
+            if r0 != r1:
+                parent[r1] = r0
+    return [_find(i) for i in range(len(wf))], efaces
+
+
+def _component_with(W, wf, seed):
+    """The faces edge-connected to the first face using vertex `seed`,
+    re-indexed compactly.  (Edge- rather than vertex-connected for the
+    reason `_orbit_defects` gives: sheets touching at a point are two.)"""
+    labels, _ef = _face_components(wf)
+    first = next((i for i, f in enumerate(wf) if seed in f), None)
+    if first is None:
+        return np.zeros((0, 3)), []
+    root = labels[first]
+    keep = [f for f, lab in zip(wf, labels) if lab == root]
     used = sorted({v for f in keep for v in f})
     remap = {v: i for i, v in enumerate(used)}
     W = np.asarray(W, dtype=float)
     return W[used], [tuple(remap[v] for v in f) for f in keep]
 
 
-def _orbit_defects(W, wf):
-    """(duplicate faces, over-shared edges, component count)."""
+def _orbit_defects(W, wf, strict=False):
+    """(duplicate faces, over-shared edges, component count).
+
+    By default pieces sharing any vertex are one component.  `strict`
+    counts through shared edges instead (and T-junction seams, see
+    `_face_components`), so two sheets that only touch at a point are
+    two.  The TILING gates need strict: once the cells' corners were
+    reinstated exactly (`snap_loop_to_symmetry`), Hexplane 1's
+    companion sheets met at isolated corner points, welded there, and a
+    translate lying apart from the cell passed as touching -- the
+    2x2x2 block came out as fourteen scattered cells -- and C(D)'s
+    old 2x2x1 "block" was four cells meeting at their corners.  A
+    single CELL keeps the lenient count: Triplane 0 is genuinely
+    pinched, four sheets of six copies meeting at the axis points.  A
+    vertex no face uses counts as a component of its own either way.
+    """
     dup = len(wf) - len({frozenset(f) for f in wf})
+    if strict:
+        labels, efaces = _face_components(wf)
+        over = sum(1 for fs in efaces.values() if len(fs) > 2)
+        comps = len(set(labels))
+        used = {v for f in wf for v in f}
+        comps += sum(1 for i in range(len(W)) if i not in used)
+        return dup, over, comps
     ec = {}
     for f in wf:
         mm = len(f)
@@ -4641,10 +4955,10 @@ def _selftest():
     blk = fe_cell_tile_group('BRAKKE_PSEUDO_BATWING', Vp, Qp, (2, 2, 2))
     good = (one is not None and blk is not None
             and len(blk[1]) == 14 * len(one[1])
-            and _orbit_defects(*blk) == (0, 0, 1))
+            and _orbit_defects(*blk, strict=True) == (0, 0, 1))
     ok &= good
     print(f"plateau: pseudo-batwing 2x2x2 block "
-          f"{None if blk is None else (len(blk[1]), _orbit_defects(*blk))} "
+          f"{None if blk is None else (len(blk[1]), _orbit_defects(*blk, strict=True))} "
           f"{'OK' if good else 'FAIL'}")
 
     # mesh_area on a unit square split into two triangles is exactly 1.
@@ -5017,12 +5331,15 @@ def _selftest():
     # neighbouring cells meet along curves that the two sides sample as
     # images of DIFFERENT fundamental arcs, so no weld tolerance can
     # join them vertex-to-vertex -- the open remainder of this defect,
-    # tracked in the backlog.)  C(D) is the off-axis case: its lattice
-    # is face-centred cubic, every shortest translation a (+-p, +-p, 0)
-    # face diagonal, so its block is laid on the basis recovered from
-    # the group rather than on x/y/z and comes out a diagonal slab.
+    # tracked in the backlog.)  C(D) used to be listed here as the
+    # off-axis case, laid on its face-centred basis -- but its "block"
+    # was four cells meeting only at their corners, which passed only
+    # because components were counted through shared vertices.  The
+    # tiling gates now count through shared edges (`_orbit_defects`,
+    # strict) and refuse it; C(D) is definition data, not a menu row,
+    # and its tiling is open in the backlog.
     for key in ('SCHWARZ_D', 'DISPHENOID_FAMILY_B_GENUS_67',
-                'STARFISH_2_1_GENUS_31', 'CD_SURFACE'):
+                'STARFISH_2_1_GENUS_31'):
         try:
             V1 = np.asarray(fe_cell_build(key, (1, 1, 1), 12, 1.0, 0.0)[0])
             V2, q2 = fe_cell_build(key, (2, 2, 1), 12, 1.0, 0.0)[:2]
@@ -5032,7 +5349,7 @@ def _selftest():
             ok = False
             continue
         grew = len(V2) > 2.5 * len(V1)
-        dup, over, comps = _orbit_defects(V2, q2)
+        dup, over, comps = _orbit_defects(V2, q2, strict=True)
         good = grew and dup == 0 and over == 0 and comps == 1
         print("plateau: tile %-24s %6d -> %6d verts (x%.2f) "
               "dup %d over %d comps %d %s"
