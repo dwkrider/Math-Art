@@ -29,6 +29,10 @@ PARAMS = {
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
     # the two-colour field under its strands reads better than bare tubes
     "mesh.truchet_add": dict(size=6, output='BOTH', relief=0.25),
+    # a smaller block and a heavier rim, so the black edge curve that
+    # traces the block's outer boundary still reads at icon size
+    "mesh.truchet_3d_add": dict(cells_x=3, cells_y=3, cells_z=3,
+                                rim_thickness=0.03),
     # the 6 x 10 pentomino packing fills the frame; the tray is sparse
     "mesh.polyform_add": dict(mode='PACK'),
     # three levels: the three similar pieces still read at icon size
