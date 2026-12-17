@@ -327,9 +327,20 @@ def multiscale_tiles(cols, depth, chance, seed, layout='RANDOM',
     return tiles, cols, rows
 
 
+def multiscale_curves(tiles, cols, rows, motifs, seed, z=0.0):
+    """The edges of the dark regions of a multi-scale panel as closed
+    (N, 3) polylines, in the same frame as multiscale_mesh, at height z."""
+    k = 2.0 / max(cols, rows)
+    c = np.array([0.5 * cols, 0.5 * rows])
+    loops = msc.outlines(tiles, msc.choose_motifs(tiles, motifs, seed),
+                         cols, rows)
+    return [np.column_stack([(L - c) * k, np.full(len(L), z)])
+            for L in loops]
+
+
 def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step,
                     **fill_args):
-    """(verts, faces, mats, tiles) of a Carlson multi-scale panel,
+    """(verts, faces, mats, (tiles, cols, rows)) of a Carlson panel,
     centred and 2 across, each painting layer raised `step` above the one
     below.  fill_args go to multiscale_tiles."""
     tiles, cols, rows = multiscale_tiles(cols, depth, chance, seed,
@@ -346,7 +357,7 @@ def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step,
         verts.extend((q[0], q[1], z) for q in Q)
         faces.append(tuple(range(b0, b0 + len(Q))))
         mats.append(colour)
-    return np.array(verts, float), faces, mats, tiles
+    return np.array(verts, float), faces, mats, (tiles, cols, rows)
 
 
 def build_complex(surface, tiling, size, torus_cells, tube_ratio,
@@ -726,6 +737,17 @@ if _IN_BLENDER:
             description="Random and Size from Shape: split the tiles "
                         "along the panel's edge until no wing reaches "
                         "past it, for a square-edged panel")
+        ms_output: EnumProperty(
+            name="Output",
+            items=[('REGIONS', "Two Colors",
+                    "The layered two-color panel"),
+                   ('CURVES', "Curves",
+                    "Only the edges of the dark regions, as plain closed "
+                    "curves with no thickness -- for editing, plotting or "
+                    "cutting"),
+                   ('BOTH', "Both", "The panel with the curves on top")],
+            default='REGIONS',
+            description="Multi-Scale: which parts to build")
         ms_motifs: EnumProperty(
             name="Motifs", items=msc.MOTIF_SET_ITEMS, default='ARCS',
             description="Multi-Scale: which of Carlson's fifteen winged "
@@ -759,7 +781,10 @@ if _IN_BLENDER:
             name="Strand Style",
             items=[('TUBE', "Tubes", "Round tubes along the curves"),
                    ('BAND', "Flat Bands",
-                    "Plane: flat inlaid bands of constant width")],
+                    "Plane: flat inlaid bands of constant width"),
+                   ('CURVE', "Curves",
+                    "Plain curves with no thickness, for editing, "
+                    "plotting or cutting")],
             default='TUBE',
             description="How the curves are drawn")
         width: FloatProperty(
@@ -867,7 +892,7 @@ if _IN_BLENDER:
                           if self.ms_layout != 'RANDOM'
                           and self.ms_shape == 'TEXT'
                           and self.ms_font != 'PIXEL' else None)
-                V, F, M, tiles = multiscale_mesh(
+                V, F, M, (tiles, mcols, mrows) = multiscale_mesh(
                     self.ms_tiles, self.ms_depth, self.ms_split,
                     self.ms_motifs, self.seed, self.samples, 0.002 * L,
                     layout=self.ms_layout, shape=self.ms_shape,
@@ -877,6 +902,38 @@ if _IN_BLENDER:
             except ValueError as exc:
                 self.report({'ERROR'}, f"Multi-Scale: {exc}")
                 return {'CANCELLED'}
+            made = []
+            if self.ms_output in ('CURVES', 'BOTH'):
+                z = float(V[:, 2].max()) + 0.002 * L \
+                    if self.ms_output == 'BOTH' else 0.0
+                loops = multiscale_curves(tiles, mcols, mrows,
+                                          self.ms_motifs, self.seed, z)
+                cu = bpy.data.curves.new("Truchet Multi-Scale Curves",
+                                         'CURVE')
+                cu.dimensions = '3D'
+                cu.materials.append(_material("Truchet Strand", _STRAND,
+                                              0.4))
+                for P in loops:
+                    sp = cu.splines.new('POLY')
+                    sp.points.add(len(P) - 1)
+                    sp.points.foreach_set(
+                        'co', np.column_stack([P, np.ones(len(P))])
+                        .ravel().tolist())
+                    sp.use_cyclic_u = True
+                cobj = bpy.data.objects.new("Truchet Multi-Scale Curves",
+                                            cu)
+                context.collection.objects.link(cobj)
+                made.append(cobj)
+            if self.ms_output == 'CURVES':
+                obj = made[0]
+                obj.location = context.scene.cursor.location
+                for o in context.selected_objects:
+                    o.select_set(False)
+                obj.select_set(True)
+                context.view_layer.objects.active = obj
+                self.report({'INFO'}, f"{len(loops)} closed curves from "
+                                      f"{len(tiles)} winged tiles")
+                return {'FINISHED'}
             me = bpy.data.meshes.new("Truchet Multi-Scale")
             me.from_pydata(V.tolist(), [], F)
             me.validate(clean_customdata=False)
@@ -888,9 +945,13 @@ if _IN_BLENDER:
             obj = bpy.data.objects.new("Truchet Multi-Scale", me)
             context.collection.objects.link(obj)
             obj.location = context.scene.cursor.location
+            for o in made:
+                o.parent = obj
             for o in context.selected_objects:
                 o.select_set(False)
             obj.select_set(True)
+            for o in made:
+                o.select_set(True)
             context.view_layer.objects.active = obj
             levels = len({d for *_r, d in tiles})
             self.report({'INFO'}, f"{len(tiles)} winged tiles in "
@@ -990,9 +1051,10 @@ if _IN_BLENDER:
             lines = None
             if self.output in ('STRANDS', 'BOTH'):
                 band = self.strand_style == 'BAND' and flat
+                plain = self.strand_style == 'CURVE'
                 lift = 0.0
                 if self.output == 'BOTH' and not band:
-                    lift = 0.5 * width
+                    lift = 0.02 * L if plain else 0.5 * width
                 bridge = width * 1.2 if crossing else 0.0
                 lines = strand_polylines(tr, self.samples, self.arc_style,
                                          self.curvature, lift, bridge)
@@ -1000,7 +1062,8 @@ if _IN_BLENDER:
                     for P, _c, _s in lines:
                         P[:, 2] += top
                 obj = (self._bands(context, lines, width, L, top) if band
-                       else self._tubes(context, cx, tr, lines, width))
+                       else self._tubes(context, cx, tr, lines,
+                                        0.0 if plain else width))
                 if region_obj is not None:
                     obj.parent = region_obj
                 made.append(obj)
@@ -1031,7 +1094,7 @@ if _IN_BLENDER:
         def _tubes(self, context, cx, tr, lines, width):
             cu = bpy.data.curves.new("Truchet Strands", 'CURVE')
             cu.dimensions = '3D'
-            cu.bevel_depth = 0.5 * width
+            cu.bevel_depth = 0.5 * width     # 0: a plain curve
             cu.bevel_resolution = 3
             cu.use_fill_caps = True
             idx = [0] * len(lines)
@@ -1097,6 +1160,7 @@ if _IN_BLENDER:
                     col.prop(self, 'ms_split')
                 col.prop(self, 'ms_motifs')
                 col.prop(self, 'seed')
+                lay.prop(self, 'ms_output')
                 if ml != 'RANDOM':
                     col = lay.column(align=True)
                     col.prop(self, 'ms_shape')
@@ -1142,7 +1206,8 @@ if _IN_BLENDER:
                 if self.output != 'DUOTONE':
                     col = lay.column(align=True)
                     col.prop(self, 'strand_style')
-                    col.prop(self, 'width')
+                    if self.strand_style != 'CURVE':
+                        col.prop(self, 'width')
                 return
             lay.prop(self, 'surface')
             s = self.surface
@@ -1187,9 +1252,9 @@ if _IN_BLENDER:
                 col.prop(self, 'base')
             if self.output != 'DUOTONE':
                 col = lay.column(align=True)
-                if s == 'PLANE':
-                    col.prop(self, 'strand_style')
-                col.prop(self, 'width')
+                col.prop(self, 'strand_style')
+                if self.strand_style != 'CURVE':
+                    col.prop(self, 'width')
                 col.prop(self, 'color_by')
 
     def _menu_func(self, context):
@@ -1252,6 +1317,14 @@ def _selftest_multiscale_shapes():
     if rows != 6 or not T or min(rr) < 0.8 or max(rr) > 2.9:
         raise AssertionError(f"font-outline fill {rows} "
                              f"{min(rr):.2f} {max(rr):.2f}")
+    # Curves: closed outlines of the dark regions, inside the frame
+    V, F, M, (T, cols, rows) = multiscale_mesh(3, 2, 0.5, 'ARCS', 1, 6,
+                                               0.002)
+    loops = multiscale_curves(T, cols, rows, 'ARCS', 1, 0.05)
+    if not loops or any(len(P) < 3 or not np.all(np.isfinite(P))
+                        or np.abs(P[:, :2]).max() > 1.0 + 0.3
+                        or np.any(P[:, 2] != 0.05) for P in loops):
+        raise AssertionError("multi-scale curves")
     # Clean Panel Edge: no wing past the panel, and only the edge
     # tiles are split by it
     for edge in (False, True):
