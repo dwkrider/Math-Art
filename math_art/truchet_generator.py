@@ -14,6 +14,9 @@
 # make pictures: a flexible duotone mosaic of an image (Bosch and
 # Colley), a line of text written by the regions (after Reimann), and
 # Carlson's multi-scale winged tiles (patterns/truchet_multiscale.py).
+# Swap Colors exchanges the two region colours: on a twin of the skinned
+# object with the same faces and seed it makes the colour-inverted copy,
+# as in Rowe and Zucker's linked pair of toroids.
 #
 # References:
 # - Sebastien Truchet, "Memoire sur les combinaisons", Memoires de
@@ -33,6 +36,9 @@
 # - Philippe Esperet and Denis Girou, "Coloriage du pavage dit de
 #   Truchet", Cahiers GUTenberg 31 (1998), 5-18.
 # - David A. Reimann, "Text from Truchet Tiles", Bridges 2009, 325-326.
+# - JMM 2027 Art Exhibition: Rowe and Zucker, "Fused 6x6 toroidal
+#   polyhedra" (a randomised Truchet skin on each of two linked toroids,
+#   the second in inverted colours).
 # - Robert Bosch and Urchin Colley, "Figurative mosaics from flexible
 #   Truchet tiles", Journal of Mathematics and the Arts 7(3-4) (2013),
 #   122-135.
@@ -474,6 +480,12 @@ if _IN_BLENDER:
         invert: BoolProperty(
             name="Invert", default=False,
             description="Picture: swap light and dark")
+        swap_colors: BoolProperty(
+            name="Swap Colors", default=False,
+            description="Exchange the two region colors. On a twin of "
+                        "the skinned object, with the same faces and "
+                        "seed, this makes its color-inverted copy -- "
+                        "Rowe and Zucker's linked pair of toroids")
         text: StringProperty(
             name="Text", default="TRUCHET",
             description="Text: what to write (letters, digits and "
@@ -648,6 +660,8 @@ if _IN_BLENDER:
                             self.word_b, self.bias, close=close,
                             image=pic,
                             quiet=self.text_background == 'QUIET')
+                if self.swap_colors:
+                    tr.flip ^= 1
             except ValueError as exc:
                 self.report({'ERROR'}, str(exc))
                 return {'CANCELLED'}
@@ -823,6 +837,8 @@ if _IN_BLENDER:
                 lay.prop(self, 'samples')
                 lay.prop(self, 'output')
                 if self.output != 'STRANDS':
+                    lay.prop(self, 'swap_colors')
+                if self.output != 'STRANDS':
                     col = lay.column(align=True)
                     col.prop(self, 'relief')
                     col.prop(self, 'base')
@@ -866,6 +882,8 @@ if _IN_BLENDER:
                 col.prop(self, 'curvature')
             col.prop(self, 'samples')
             lay.prop(self, 'output')
+            if self.output != 'STRANDS':
+                lay.prop(self, 'swap_colors')
             if self.output != 'STRANDS' and s == 'PLANE':
                 col = lay.column(align=True)
                 col.prop(self, 'relief')
@@ -965,6 +983,19 @@ def _selftest():
                            .repeat(8, 0))
     if not (img(0.0, 0.5) < img(0.99, 0.5)):
         raise AssertionError("image sampling")
+    # Swap Colors: the same field with the flip set is its exact colour
+    # inverse, region by region (the Rowe-Zucker twin)
+    cx = build_complex('PLANE', 'SQUARE', 4, 0, 0, 0, 0, 0)
+    mats = []
+    for swap in (0, 1):
+        tr = Truchet(cx, 1, 'CORNERS')
+        tr.assemble('RANDOM', seed=5)
+        tr.flip ^= swap
+        _V, _F, M, ok = region_mesh(tr, 6, 'CIRCULAR', KAPPA, 0.02, 0.01,
+                                    True)
+        mats.append(np.asarray(M))
+    if not ok or len(mats[0]) != len(mats[1]) or             not np.all(mats[0] + mats[1] == 1):
+        raise AssertionError("swapped colours are not the inverse")
     tr = Truchet(text_complex("Hi!"), 1, 'CORNERS')
     tr.assemble('TEXT', quiet=False, seed=2)
     Vr, Fr, Mr, ok = region_mesh(tr, 6, 'CIRCULAR', KAPPA, 0.02, 0.01,

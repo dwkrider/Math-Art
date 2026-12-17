@@ -169,13 +169,13 @@ except Exception:                       # legacy single-file / CLI use
 # The mathematics lives in the sibling `hyperbolic` engine package;
 # this module is the Blender layer over it.
 try:
-    from .hyperbolic.tilings import (FORM_ITEMS, face_corners, _kind_for, _slab_cell,
+    from .hyperbolic.tilings import (FORM_ITEMS, face_corners, snub_corners, _kind_for, _slab_cell,
                                          build_surface_cells, build_uniform,
                                          tiling_faces, _parity_colors,
                                          _to_klein, _to_poincare,
                                          _normalize_h)
 except ImportError:  # flat import outside the package
-    from hyperbolic.tilings import (FORM_ITEMS, face_corners, _kind_for, _slab_cell,
+    from hyperbolic.tilings import (FORM_ITEMS, face_corners, snub_corners, _kind_for, _slab_cell,
                                         build_surface_cells, build_uniform,
                                         tiling_faces, _parity_colors,
                                         _to_klein, _to_poincare,
@@ -646,16 +646,20 @@ if _IN_BLENDER:
             label = dict((k, v) for k, v, _ in FORM_ITEMS)[self.form]
             colouring, note = None, None
             if self.color_by == 'SYMMETRY':
-                if self.form == 'SNUB' or self.spidron:
+                if self.spidron:
                     self.report({'ERROR'},
-                                "Perfect Coloring needs a Wythoff form "
-                                "other than the snub, without spidrons")
+                                "Perfect Coloring does not apply to "
+                                "spidrons")
                     return {'CANCELLED'}
-                corners = () if self.split_tiles else \
-                    face_corners(self.form, self.p, self.q, self.r)
+                # the snub has no mirrors: only its rotations can
+                # permute the colours, so its colourings are chiral
+                snub = self.form == 'SNUB'
+                corners = () if self.split_tiles else (
+                    snub_corners(self.r) if snub else
+                    face_corners(self.form, self.p, self.q, self.r))
                 cols = csym.triangle_colourings(
                     self.p, self.q, self.r, int(self.colors),
-                    bool(self.rotations_only), corners)
+                    bool(self.rotations_only) or snub, corners)
                 if not cols:
                     self.report({'ERROR'},
                                 "(%d,%d,%d) has no perfect coloring with "
@@ -1119,8 +1123,15 @@ def _selftest():
             (5, 4, 'REGULAR', 5, True, True),
             (4, 6, 'REGULAR', 3, False, False),
             (4, 6, 'REGULAR', 6, True, False),
-            (4, 5, 'OMNITRUNCATED', 5, False, True)):
-        corners = () if split else face_corners(form, p_, q_, 2)
+            (4, 5, 'OMNITRUNCATED', 5, False, True),
+            # the snub has only rotations: chiral colourings, whole
+            # tiles where the rotations fix a colour, else split
+            (5, 4, 'SNUB', 5, True, True),
+            (5, 4, 'SNUB', 6, True, False),
+            (5, 5, 'SNUB', 6, True, False)):
+        corners = () if split else (
+            snub_corners(2) if form == 'SNUB'
+            else face_corners(form, p_, q_, 2))
         cols = csym.triangle_colourings(p_, q_, 2, k, chiral, corners)
         if not cols:
             print("perfect (%d,%d) %s k=%d: no coloring  BAD"

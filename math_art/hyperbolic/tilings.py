@@ -344,8 +344,8 @@ def symmetry_faces(p, q, r, form, depth, max_tiles, colouring,
     per element of its stabilizer, and every piece takes its own
     colour."""
     if form == 'SNUB':
-        raise ValueError("a perfect coloring needs a Wythoff form; the "
-                         "snub is not one")
+        return snub_symmetry_faces(p, q, r, depth, max_tiles, colouring,
+                                   split)
     meta = []
     faces = uniform_faces(p, q, r, form, depth, max_tiles, meta)
     if not split:
@@ -363,6 +363,75 @@ def symmetry_faces(p, q, r, form, depth, max_tiles, colouring,
             out.append(([_normalize_h(g @ v) for v in pts], n,
                          colouring.colour(word + hw, cidx)))
     return out
+
+
+def snub_corners(r):
+    """The corners of the fundamental triangle that carry a face of the
+    snub: the p- and q-gon centres, and the r-gon centre unless r = 2
+    (where that face degenerates to an edge)."""
+    return (0, 1, 2) if r >= 3 else (0, 1)
+
+
+def snub_symmetry_faces(p, q, r, depth, max_tiles, colouring,
+                        split=False):
+    """The snub sr{p,q} coloured by a CHIRAL perfect colouring (its only
+    symmetries are the rotations): a list of (points, nsides, colour).
+
+    Built exactly as `snub_faces`, keeping the reflection word of every
+    rotation g that lays a face (an even word, so the chiral colouring
+    acts on it directly).  A p-, q- or r-gon is centred on corner 0, 1
+    or 2 and takes the colour its stabilizer fixes, carried round by g;
+    a snub triangle has no stabilizer, so it takes g's image of colour
+    0.  With `split` a polygon is cut into one triangle per rotation
+    about its centre -- piece j is the j-th power of that rotation
+    applied to piece 0 -- and every piece is coloured by its own word,
+    which lets colourings whose rotations fix no colour be drawn."""
+    normals, corners = fundamental_domain(p, q, r)
+    refl = _reflections(normals)
+    R0, R1, R2 = refl
+    rots = [(R0 @ R1, (0, 1), p), (R1 @ R2, (1, 2), q),
+            (R2 @ R0, (2, 0), r)]
+    seed = compute_seed(normals, FORM_RINGS['OMNITRUNCATED'])
+
+    templates = []          # (ring, nsides, corner or None, step, n)
+    for cidx in snub_corners(r):
+        rot, step, n = rots[cidx]
+        ring = [_normalize_h(np.linalg.matrix_power(rot, k) @ seed)
+                for k in range(n)]
+        templates.append((ring, n, cidx, step))
+    rot_a_inv = np.linalg.matrix_power(rots[0][0], p - 1)
+    tri = [seed, _normalize_h(rot_a_inv @ seed),
+           _normalize_h(rots[1][0] @ seed)]
+    templates.append((_order_ring(tri), 3, None, None))
+
+    elems, words = enumerate_group_words(refl, corners, depth, max_tiles)
+    faces, seen = [], set()
+
+    def emit(pts, nsides, colour, tag):
+        centre = np.mean([_to_klein(v) for v in pts], axis=0)
+        key = (tag,) + tuple(np.round(centre, 6))
+        if key in seen:
+            return
+        seen.add(key)
+        faces.append((pts, nsides, colour))
+
+    for g, w in zip(elems, words):
+        if len(w) % 2:
+            continue                       # a reflection: not in the snub
+        for tidx, (ring, n, cidx, step) in enumerate(templates):
+            if cidx is None:
+                emit([_normalize_h(g @ v) for v in ring], n,
+                     colouring.image(w)[0], tidx)
+            elif not split:
+                emit([_normalize_h(g @ v) for v in _order_ring(ring)], n,
+                     colouring.colour(w, cidx), tidx)
+            else:
+                c = corners[cidx]
+                for j in range(n):
+                    piece = [c, ring[j], ring[(j + 1) % n]]
+                    emit([_normalize_h(g @ v) for v in piece], n,
+                         colouring.image(w + step * j)[0], (tidx, 'piece'))
+    return faces
 
 
 def snub_faces(p, q, r, depth, max_tiles):
