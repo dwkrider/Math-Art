@@ -503,6 +503,64 @@ def slug_for(title):
     return '-'.join(p for p in re.split(r'[^a-z0-9]+', s) if p)
 
 
+# A cell's copies must meet smoothly.  Folded seams are what a slid
+# frame looks like when the slide has cheated: Schoen's S-S slides to
+# 0.95 of its pinned area by letting neighbouring copies meet at 82 deg,
+# and with no Evolver figure to compare against, area alone cannot tell
+# that from a better surface.  The 95th-percentile dihedral angle across
+# the seams of a correct cell stays under about 37 deg at the bake's
+# resolution (Evolver's own meshes, under 18), so 60 deg is a fold.
+SEAM_FOLD_DEG = 60.0
+
+
+def tiles_block(V, quads, lets, word, tol):
+    """True when the cell tiles a 2x2x2 block by its group in one sheet.
+
+    A preference between frame variants, not a gate on the cell: a
+    variant that fails is refused only while another remains to try.
+    The slid frame can move the patch so that the assembled cell's
+    centre no longer maps onto lattice sites, and the block then falls
+    back to separate cells -- Brakke's pseudo-batwing did, eight
+    disjoint cells where the pinned frame lays its 14 face-centred
+    sites as one welded sheet.
+    """
+    try:
+        blk = pl.fe_cell_tile_group(None, V, quads, (2, 2, 2),
+                                    spec={'letters': lets, 'word': word,
+                                          'tol': tol})
+    except Exception:
+        return False
+    if blk is None:
+        return False
+    return pl._orbit_defects(np.asarray(blk[0], float), blk[1],
+                             strict=True)[2] == 1
+
+
+def seam_crease(V, quads, mats, tol):
+    """95th-percentile dihedral (deg) across the seams between copies."""
+    T = np.asarray(pl._quads_to_tris(quads))
+    placed = pl.dedupe_placements(np.asarray(V), mats)
+    W, wf = pl.assemble_orbit(V, [tuple(t) for t in T], placed, tol)
+    W, F = np.asarray(W), np.asarray(wf)
+    if len(F) != len(T) * len(placed):
+        return 0.0
+    copy = np.repeat(np.arange(len(placed)), len(T))
+    n = np.cross(W[F[:, 1]] - W[F[:, 0]], W[F[:, 2]] - W[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    e.sort(1)
+    fi = np.tile(np.arange(len(F)), 3)
+    o = np.lexsort((e[:, 1], e[:, 0]))
+    e, fi = e[o], fi[o]
+    same = np.all(e[1:] == e[:-1], axis=1)
+    f0, f1 = fi[:-1][same], fi[1:][same]
+    seam = copy[f0] != copy[f1]
+    if not np.any(seam):
+        return 0.0
+    c = np.abs(np.einsum('ij,ij->i', n[f0[seam]], n[f1[seam]]))
+    return float(np.percentile(np.degrees(np.arccos(np.clip(c, 0, 1))), 95))
+
+
 def adjoint_variants(fe, truth, m, rings, iters):
     """The datafile's framed adjoint, solved two ways, best first.
 
@@ -553,7 +611,7 @@ def harvest_adjoint(m=96, rings=16, iters=400):
             held.append((fn, "no patch"))
             continue
         last = "no patch"
-        for slide, got in variants:
+        for vi, (slide, got) in enumerate(variants):
             V, quads, lets, env, loops = got
             resid = float(env.get('_plane_residual', 1.0))
             T = np.asarray(pl._quads_to_tris(quads))
@@ -630,6 +688,22 @@ def harvest_adjoint(m=96, rings=16, iters=400):
             # that already passed one, so a second call would re-run the
             # whole re-span to re-derive an answer it has.
             name, word, ncopy, tol = pick
+            fold = seam_crease(V, quads, pl.eval_transform_expr(lets, word),
+                               tol)
+            # like the tiling test below, a preference between frame
+            # variants: the last one left ships even if it folds,
+            # rather than the surface dropping out of the menu
+            if fold > SEAM_FOLD_DEG and vi + 1 < len(variants):
+                last = "copies fold at the seams (%.0f deg)" % fold
+                print("  %-19s %s variant refused: %s"
+                      % (fn, 'slid' if slide else 'pinned', last))
+                continue
+            if vi + 1 < len(variants) and not tiles_block(V, quads, lets,
+                                                          word, tol):
+                last = "does not tile a 2x2x2 block by its group"
+                print("  %-19s %s variant refused: %s"
+                      % (fn, 'slid' if slide else 'pinned', last))
+                continue
             # Two names, because they answer two questions.  `key` is the
             # generator row this cell becomes -- in the house style of the
             # rows beside it (`SS`, `H2R`, `TR`), not a slug.  `record_slug`
@@ -1066,7 +1140,7 @@ STARFISH_SYNTH_HELD = {
 }
 
 
-def starfish_genus(lets, word, V, m, eps=1e-5):
+def starfish_genus(lets, word, rim, eps=1e-5):
     """Genus of the assembled cell's lattice quotient, by group gluing.
 
     Counted abstractly, not by welding points: the quotient surface is
@@ -1089,8 +1163,13 @@ def starfish_genus(lets, word, V, m, eps=1e-5):
     the label formula 12p + 16q - 9 re-expressed for the primitive
     quotient.
     """
-    V = np.asarray(V, dtype=float)
-    rim = V[:m]
+    # The rim is the patch's own boundary loop, in order.  It used to be
+    # read as V[:m], which held only while the patch was the polar disk
+    # grid (rim first, m samples); the patch spanned on the conjugated
+    # gogo mesh has neither property, and reading V[:m] there glued
+    # interior points and reported genus 1 for every member.
+    rim = np.asarray(rim, dtype=float)
+    m = len(rim)
     lets = {k: np.asarray(v, dtype=float) for k, v in lets.items()}
     mats = [np.asarray(M, dtype=float)
             for M in pl.eval_transform_expr(lets, word)]
@@ -1203,7 +1282,7 @@ def harvest_starfish(m=96, rings=16, iters=400):
             if not ok:
                 last = why
                 continue
-            genus, ginfo = starfish_genus(lets, fe.words['cube'], V, m)
+            genus, ginfo = starfish_genus(lets, fe.words['cube'], loops[0])
             want = 6 * p + 8 * q - 4
             if genus != want:
                 last = ("quotient genus %s != %d (%s)"

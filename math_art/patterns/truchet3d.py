@@ -489,14 +489,16 @@ def _selftest():
         raise AssertionError("an open side inside the block")
     if lone == 0:
         raise AssertionError("the block has no outer edge")
-    # translation joins nearly match -- Brakke measures gaps "of about
-    # .02" -- and snapping closes them.  His cell has side 1 (the patch
-    # reaches (0, 1/2, 0)); ours is rescaled to side 2, so his figure is
-    # half of ours.  The measure is resolution-stable for a well-recorded
-    # loop (0.0377 at res 12, 20 and 32); a gap several times Brakke's
-    # means the patch is wrong (a mis-recorded arc gave 0.069 here).
+    # translation joins nearly match, and snapping closes them.  His
+    # cell has side 1 (the patch reaches (0, 1/2, 0)); ours is rescaled
+    # to side 2, so the figure in his units is half of ours.  Brakke's
+    # prose says gaps "of about .02"; measured the same way on Surface
+    # Evolver's own evolved batwing patch the gap is 0.0056, and a patch
+    # within 0.1% of Evolver's gives 0.0057 at res 12, 20 and 32.  A
+    # patch a few percent off inflates it: one 3% off Evolver measured
+    # 0.019, and a mis-recorded arc 0.035.
     B = block((3, 1, 1), [[0, 0], [], []], 12, snap=False)
-    if not 0.01 < 0.5 * B['gap_before'] < 0.03:
+    if not 0.003 < 0.5 * B['gap_before'] < 0.012:
         raise AssertionError(f"translation gap {B['gap_before']:.4f} "
                              f"(Brakke's units {0.5 * B['gap_before']:.4f})")
     S = block((3, 1, 1), [[0, 0], [], []], 12, snap=True)

@@ -3048,10 +3048,96 @@ def _adjoint_frame(fe, W0, T, quads, fixed, arc_of, corners, rims,
                     W.copy(), T, fixed, slide, outer_iters=slide_iters),
                     dtype=float)
     lets = dict(zip(fe.gen_names, fe.generators_with(env)))
-    loops = [np.array(W[a:b], dtype=float) for a, b in rims]
+    corner_rows = set(int(r) for r in corners.values())
+    loops = [_trim_swallowtails(np.array(W[a:b], dtype=float),
+                                np.asarray(arc_of[a:b]),
+                                [r - a for r in range(a, b)
+                                 if r in corner_rows],
+                                econ, planes)
+             for a, b in rims]
     env = dict(env)
     env['_plane_residual'] = resid
     return W, [tuple(f) for f in quads], lets, env, loops
+
+
+# a sample where the contour turns at least this much is a cusp
+SWALLOWTAIL_CUSP_DEG = 120.0
+
+
+def _trim_swallowtails(loop, arcs, corner_idx, econ, planes):
+    """Drop the samples an arc runs past its corner before turning back.
+
+    Each arc of an adjoint contour lies on its own mirror planes, and the
+    corner where two arcs meet lies on both.  The arc itself belongs on
+    ONE side of its neighbour's plane -- the side the patch is on -- but
+    the discrete conjugate can carry the last few samples past the
+    corner, so the next arc starts beyond it and the outline doubles
+    back: a swallowtail.  A self-crossing outline forces the spanning
+    patch to fold, and every copy repeats the fold (Brakke's
+    pseudo-batwing showed it as a pinwheel at each three-fold point; it
+    was trimmed by hand once and came straight back on the next bake).
+
+    Which side is right is read off the arc itself: the side most of its
+    samples are on.  Only a run adjacent to the corner is dropped, never
+    more than a third of the arc, and only when the run doubles back --
+    a sample in it (or the one just past it) turns by at least
+    SWALLOWTAIL_CUSP_DEG.  The corner itself is kept.
+    """
+    n = len(loop)
+    if n < 8 or not corner_idx or not planes:
+        return loop
+    span = float(np.max(np.ptp(loop, axis=0))) or 1.0
+    eps = 1e-6 * span
+    drop = np.zeros(n, dtype=bool)
+    # turning angle at every sample: a smooth arc turns a few degrees
+    # per sample; the point where an overshoot doubles back turns ~180
+    a = loop - np.roll(loop, 1, axis=0)
+    b = np.roll(loop, -1, axis=0) - loop
+    cos = np.einsum('ij,ij->i', a, b) / (
+        np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) + 1e-300)
+    turn = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+
+    def arc_rows(start, step, eid):
+        out, i = [], start
+        for _ in range(n):
+            i = (i + step) % n
+            if arcs[i] != eid or i in corner_idx:
+                break
+            out.append(i)
+        return out
+
+    for c in corner_idx:
+        after = int(arcs[c])                      # outgoing arc
+        before = int(arcs[(c - 1) % n])           # incoming arc
+        if after == before:
+            continue
+        for eid, other, step in ((before, after, -1), (after, before, 1)):
+            rows = arc_rows(c, step, eid)
+            if len(rows) < 3:
+                continue
+            for pn in set(econ.get(other, ())) - set(econ.get(eid, ())):
+                if pn not in planes:
+                    continue
+                vec, off = planes[pn]
+                s = (loop[rows] @ vec - off) / (float(np.linalg.norm(vec))
+                                                 or 1.0)
+                side = np.sign(np.median(s))
+                if side == 0:
+                    continue
+                k = 0
+                while k < len(rows) // 3 and s[k] * side < -eps:
+                    k += 1
+                # only a run that actually doubles back is an overshoot.
+                # An arc can approach its corner from just across the
+                # neighbour's plane and still be smooth (the disphenoids
+                # do, turning <15 deg per sample): trimming that run
+                # bends the contour and folds every copy at the seams.
+                if k and max(turn[rows[j]] for j in
+                             range(min(k + 1, len(rows)))) >= SWALLOWTAIL_CUSP_DEG:
+                    drop[rows[:k]] = True
+    if not drop.any():
+        return loop
+    return loop[~drop]
 
 
 # Relaxed patches, keyed by (key, m, rings, iters).  The patch is a
@@ -4135,6 +4221,19 @@ def fe_cell_tile_group(key, Vpatch, quads, counts, max_placements=1200,
         reg = region_block(np.asarray(steps, dtype=float))
         if reg is not None:
             return reg
+        # A cell whose boundary reaches the walls of its box can pass
+        # the axis gate at a DOUBLE step -- two cells two cubes apart
+        # touch along the wall -- while its true lattice is face-centred
+        # (Brakke's pseudo-batwing, once its contour runs out onto the
+        # x = +-1/2 mirrors).  The simple-cubic block then holds cells
+        # that meet only at points.  The face-centred route is what
+        # such a cell needs; keep it when it makes one sheet.
+        lat = _lattice_basis(lets, tmax=2.5 * span)
+        if lat is not None:
+            sub = sublattice_block(lat)
+            if sub is not None and _orbit_defects(
+                    sub[0], sub[1], strict=True)[2] == 1:
+                return sub
     return got
 
 

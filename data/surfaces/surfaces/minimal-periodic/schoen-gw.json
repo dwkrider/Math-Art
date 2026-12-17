@@ -22,6 +22,7 @@
       "command": "showwprism",
       "copies": 12,
       "evolver_area": 1.551646,
+      "frame_boundary": "pinned",
       "generators": {
         "a": [
           -0.5,

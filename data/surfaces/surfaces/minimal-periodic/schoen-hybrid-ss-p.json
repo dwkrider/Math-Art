@@ -21,6 +21,7 @@
       "command": "full",
       "copies": 16,
       "evolver_area": 1.286917,
+      "frame_boundary": "pinned",
       "generators": {
         "a": [
           1.0,

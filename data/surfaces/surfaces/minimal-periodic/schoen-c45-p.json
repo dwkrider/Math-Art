@@ -606,8 +606,7 @@
       "source": "c45padj.fe",
       "title": "Schoen C45(P)",
       "weld_tol": 1e-08,
-      "word": "cdeababab",
-      "res_floor": 12
+      "word": "cdeababab"
     },
     "note": "No closed form is stored for this surface. It is defined by its shipped implementation in math_art.minsurf.tpms, which is authoritative; an unverified transcription would silently define a different surface."
   },
