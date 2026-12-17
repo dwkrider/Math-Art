@@ -18,6 +18,10 @@
 #   JULIA        quaternion Julia set z -> z^2 + c for a fixed
 #                quaternion c, drawn as its w = const 3D slice
 #   MANDELBOX    z -> scale * boxFold(ballFold(z)) + c
+#   KIFS         kaleidoscopic IFS (ifs/kifs.py): fold into a
+#                polyhedron's mirror wedge, turn, scale about a vertex;
+#                with no turn it is the Sierpinski tetrahedron or
+#                octahedron or the Menger sponge
 #
 # References:
 # - Mandelbulb: Daniel White and Paul Nylander (2009), the spherical
@@ -26,6 +30,9 @@
 #   geometric fractals in 3-D", Computer Graphics (SIGGRAPH) 16(3),
 #   1982, pp. 61-67.
 # - Mandelbox: Tom Lowe (2010), fractalforums.com.
+# - Kaleidoscopic IFS: knighty, "Kaleidoscopic (escape time) IFS",
+#   FractalForums, May 2010
+#   (https://www.fractalforums.com/sierpinski-gasket/kaleidoscopic-(escape-time-ifs)/).
 # - Distance estimation of escape-time fractals: John C. Hart, Daniel
 #   J. Sandin and Louis H. Kauffman, "Ray tracing deterministic 3-D
 #   fractals", Computer Graphics (SIGGRAPH) 23(3), 1989, pp. 289-296.
@@ -47,8 +54,10 @@ import numpy as np
 # this module is the Blender layer over it.
 try:
     from .ifs.escape import (PRESETS, build_escape_fractal)
+    from .ifs.kifs import build_kifs
 except ImportError:  # flat import outside the package
     from ifs.escape import (PRESETS, build_escape_fractal)
+    from ifs.kifs import build_kifs
 
 
 
@@ -101,7 +110,8 @@ if _IN_BLENDER:
 
     class MESH_OT_mandelbulb_add(bpy.types.Operator):
         """Add an escape-time volumetric fractal (Mandelbulb,
-        quaternion Julia or Mandelbox) as a solid mesh"""
+        quaternion Julia, Mandelbox or kaleidoscopic IFS) as a solid
+        mesh"""
         bl_idname = "mesh.mandelbulb_add"
         bl_label = "Escape-time Fractal"
         bl_options = {'REGISTER', 'UNDO'}
@@ -113,7 +123,11 @@ if _IN_BLENDER:
                    ('JULIA', "Quaternion Julia",
                     "Quaternion Julia set, w = const slice"),
                    ('MANDELBOX', "Mandelbox",
-                    "Box/ball-folding Mandelbox (scale 2)")],
+                    "Box/ball-folding Mandelbox (scale 2)"),
+                   ('KIFS', "Kaleidoscopic IFS",
+                    "Fold space in a polyhedron's mirrors, turn and "
+                    "scale, over and over (knighty); with no turn, the "
+                    "Sierpinski solids or the Menger sponge")],
             default='MANDELBULB',
             description="Which escape-time fractal to build")
         resolution: IntProperty(
@@ -132,6 +146,39 @@ if _IN_BLENDER:
             name="Julia Slice (w)", default=0.0, min=-1.5, max=1.5,
             description="Which w = const 3D slice of the 4D "
                         "quaternion Julia set to mesh")
+        kifs_symmetry: EnumProperty(
+            name="Mirrors",
+            items=[('TETRA', "Tetrahedral",
+                    "Fold in the tetrahedron's mirrors: the Sierpinski "
+                    "tetrahedron when untwisted"),
+                   ('CUBE', "Cubic",
+                    "Fold in the cube's mirrors: the Menger sponge when "
+                    "untwisted"),
+                   ('OCTA', "Octahedral",
+                    "Fold in the cube's mirrors toward a face: the "
+                    "Sierpinski octahedron when untwisted")],
+            default='TETRA',
+            description="Kaleidoscopic IFS: which mirror group folds "
+                        "space at every step")
+        kifs_scale: FloatProperty(
+            name="Fold Scale", default=0.0, min=0.0, max=4.0,
+            description="Kaleidoscopic IFS: how much each step enlarges "
+                        "(0 = the classic 2 or 3; other values open or "
+                        "crowd the copies)")
+        kifs_axis: EnumProperty(
+            name="Turn Axis",
+            items=[('DIAGONAL', "Diagonal", "The (1, 1, 1) diagonal"),
+                   ('X', "X", ""), ('Y', "Y", ""), ('Z', "Z", "")],
+            default='DIAGONAL',
+            description="Kaleidoscopic IFS: the axis of both turns")
+        kifs_pre: FloatProperty(
+            name="Turn Before Fold", default=0.0, min=-180.0, max=180.0,
+            description="Kaleidoscopic IFS: degrees to turn space before "
+                        "each fold")
+        kifs_post: FloatProperty(
+            name="Turn After Fold", default=0.0, min=-180.0, max=180.0,
+            description="Kaleidoscopic IFS: degrees to turn space after "
+                        "each fold")
         scale: FloatProperty(
             name="Scale", default=1.0, min=0.01, max=100.0,
             description="Overall size of the result")
@@ -147,11 +194,25 @@ if _IN_BLENDER:
                              description="Shade the surface smooth")
 
         def execute(self, context):
-            label = PRESETS[self.preset][0]
-            verts, tris = build_escape_fractal(
-                self.preset, self.resolution, power=self.power,
-                iters=self.iterations, julia_w=self.julia_w,
-                scale=self.scale, largest_only=self.largest_only)
+            if self.preset == 'KIFS':
+                label = "Kaleidoscopic IFS"
+                try:
+                    verts, tris = build_kifs(
+                        self.kifs_symmetry, self.iterations,
+                        self.kifs_scale, self.kifs_axis,
+                        math.radians(self.kifs_pre),
+                        math.radians(self.kifs_post), self.resolution,
+                        2.0 * self.scale,
+                        min_piece=0.01 if self.largest_only else 0.0)
+                except ValueError as exc:
+                    self.report({'ERROR'}, str(exc))
+                    return {'CANCELLED'}
+            else:
+                label = PRESETS[self.preset][0]
+                verts, tris = build_escape_fractal(
+                    self.preset, self.resolution, power=self.power,
+                    iters=self.iterations, julia_w=self.julia_w,
+                    scale=self.scale, largest_only=self.largest_only)
             if len(tris) == 0:
                 self.report({'ERROR'}, "Empty set at these settings")
                 return {'CANCELLED'}
@@ -176,6 +237,11 @@ if _IN_BLENDER:
                 lay.prop(self, 'power')
             if self.preset == 'JULIA':
                 lay.prop(self, 'julia_w')
+            if self.preset == 'KIFS':
+                col = lay.column(align=True)
+                for k in ('kifs_symmetry', 'kifs_scale', 'kifs_axis',
+                          'kifs_pre', 'kifs_post'):
+                    col.prop(self, k)
             lay.prop(self, 'iterations')
             lay.prop(self, 'scale')
             lay.prop(self, 'largest_only')
@@ -217,3 +283,5 @@ def _selftest():
               f"bbox={np.round(hi - lo, 3)} "
               f"{'OK' if len(tris) and boundary == 0 else 'CHECK'}")
         assert len(tris) and boundary == 0
+    verts, tris = build_kifs('CUBE', 2, res=48)
+    assert len(tris) and np.abs(verts).max() <= 1.0 + 1e-9
