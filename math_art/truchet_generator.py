@@ -13,7 +13,11 @@
 # circles, square to the great-circle edges.  Three further arrangements
 # make pictures: a flexible duotone mosaic of an image (Bosch and
 # Colley), a line of text written by the regions (after Reimann), and
-# Carlson's multi-scale winged tiles (patterns/truchet_multiscale.py).
+# Carlson's multi-scale winged tiles (patterns/truchet_multiscale.py),
+# laid at random, as his subdivision fill of a shape (a disc, his ring,
+# text, or a picture's dark parts), or sized from place to place by a
+# grayscale picture or a blurred shape, so the scale of the pattern
+# draws the picture.
 # Swap Colors exchanges the two region colours: on a twin of the skinned
 # object with the same faces and seed it makes the colour-inverted copy,
 # as in Rowe and Zucker's linked pair of toroids.
@@ -65,7 +69,8 @@ try:
     from .patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                    conformal_ratio, cube_sphere, homology,
                                    mean_edge, plane_complex, torus_complex,
-                                   Complex, text_complex, main_piece)
+                                   Complex, text_complex, main_piece,
+                                   glyph_pixels)
     from .patterns import truchet_multiscale as msc
     from .patterns.ribbon import miter_ribbon, band_ribbon_faces
     from .tiling_generator import TILING_ITEMS, substrate_faces
@@ -73,7 +78,8 @@ except ImportError:                       # flat import outside the package
     from patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                   conformal_ratio, cube_sphere, homology,
                                   mean_edge, plane_complex, torus_complex,
-                                  Complex, text_complex, main_piece)
+                                  Complex, text_complex, main_piece,
+                                  glyph_pixels)
     from patterns import truchet_multiscale as msc
     from patterns.ribbon import miter_ribbon, band_ribbon_faces
     from tiling_generator import TILING_ITEMS, substrate_faces
@@ -122,6 +128,26 @@ ASSEMBLY_ITEMS = [
      "swapping at every halving; a flat layered panel"),
 ]
 
+MS_LAYOUT_ITEMS = [
+    ('RANDOM', "Random",
+     "Carlson's random subdivision: each tile split at random"),
+    ('FILL', "Fill Shape",
+     "Carlson's subdivision fill: tiles only inside the shape, large in "
+     "its interior and small along its edge"),
+    ('SIZE', "Size from Shape",
+     "Tiles over the whole panel, small where the shape is (or where the "
+     "picture is dark) and large elsewhere; Blur grades the change, and "
+     "a grayscale picture grades it by its own tones"),
+]
+
+MS_SHAPE_ITEMS = [
+    ('DISC', "Disc", "A round disc"),
+    ('RING', "Ring", "An annulus, as in Carlson's Figures 15-17"),
+    ('TEXT', "Text", "A line of text in the pixel font, corners rounded"),
+    ('PICTURE', "Picture",
+     "The Picture: its dark parts as a shape, or its tones as tile size"),
+]
+
 PICTURE_ITEMS = [
     ('BALL', "Shaded Ball", "A lit sphere on a dark ground"),
     ('RINGS', "Rings", "Concentric rings of brightness"),
@@ -165,21 +191,122 @@ def picture_function(kind, pixels=None, invert=False):
     return f
 
 
-def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step):
-    """(verts, faces, mats) of a Carlson multi-scale panel, centred and
-    2 across, each painting layer raised `step` above the one below."""
-    P = msc.pattern(cols, cols, depth, chance, motifs, seed,
-                    n=max(4 * (samples // 2), 12))
-    k = 2.0 / cols
+def picture_array(kind, pixels=None, n=192):
+    """The picture's brightness as a square (n, n) array, row 0 at the
+    bottom; an image is centre-cropped to a square, as the mosaic does."""
+    if kind == 'IMAGE' and pixels is not None and pixels.size:
+        h, w = pixels.shape
+        side = min(h, w)
+        y0, x0 = (h - side) // 2, (w - side) // 2
+        a = np.asarray(pixels[y0:y0 + side, x0:x0 + side], float)
+        step = max(1, side // 512)
+        return np.clip(a[::step, ::step], 0.0, 1.0)
+    f = picture_function(kind, pixels)
+    t = (np.arange(n) + 0.5) / n
+    return np.clip(np.array([[f(u, v) for u in t] for v in t], float),
+                   0.0, 1.0)
+
+
+def text_shape(text):
+    """(bitmap, width, height) of text in the 5 x 7 pixel font with a
+    one-pixel margin, bitmap[b, a] with row 0 at the bottom."""
+    S = glyph_pixels(text)
+    if not S:
+        return None, 1, 1
+    A = [a for a, _ in S]
+    B = [b for _, b in S]
+    a0, b0 = min(A) - 1, min(B) - 1
+    w, h = max(A) - a0 + 2, max(B) - b0 + 2
+    bm = np.zeros((h, w), bool)
+    for a, b in S:
+        bm[b - b0, a - a0] = True
+    return bm, w, h
+
+
+def multiscale_tiles(cols, depth, chance, seed, layout='RANDOM',
+                     shape='DISC', text='', picture=None, blur=0.0,
+                     invert=False, wings=False, clean_edge=False):
+    """(tiles, cols, rows) of a multi-scale panel: [(x, y, size,
+    level)] in top-tile units over a cols x rows panel.  `picture` is a
+    square brightness array (picture_array); `blur` is in fractions of
+    the panel's width.  `wings` makes Fill Shape test the winged tile's
+    bounding square (Carlson's correction); `clean_edge` treats the panel
+    itself as the region, so no wing reaches past its edge."""
+    rows = cols
+    bm = None
+    if layout != 'RANDOM' and shape == 'TEXT':
+        bm, w, h = text_shape(text)
+        rows = max(1, int(round(cols * h / w)))
+    R = msc.Raster(cols, rows, depth)
+    panel = R.panel()
+    field = None
+    sigma = blur * cols
+    if layout != 'RANDOM':
+        X, Y = R.grid()
+        if shape in ('DISC', 'RING'):
+            r = np.hypot(X - cols / 2, Y - rows / 2)
+            out = 0.47 * min(cols, rows)
+            field = r <= out
+            if shape == 'RING':
+                field &= r >= 0.4 * out
+            field = field.astype(float)
+        elif shape == 'TEXT':
+            if bm is None:
+                raise ValueError("the text has no drawable characters")
+            q = cols / w
+            oy = 0.5 * (rows - h * q)
+            ia = np.floor(X / q).astype(int)
+            ib = np.floor((Y - oy) / q).astype(int)
+            ok = (ia >= 0) & (ia < w) & (ib >= 0) & (ib < h)
+            field = np.zeros(X.shape)
+            field[ok] = bm[ib[ok], ia[ok]]
+            sigma = np.hypot(sigma, 0.3 * q)       # round the pixels
+        else:
+            if picture is None:
+                raise ValueError("no picture to use")
+            m = picture.shape[0]
+            iu = np.clip((X / cols * m).astype(int), 0, m - 1)
+            iv = np.clip((Y / rows * m).astype(int), 0, m - 1)
+            field = 1.0 - picture[iv, iu]          # darkness
+        if invert:
+            field = 1.0 - field
+        field = R.blur(field * panel if not invert else field, sigma)
+        field = np.clip(field, 0.0, 1.0) * panel
+    region = tone = None
+    if layout == 'FILL':
+        region = (field >= 0.5).astype(float)
+        if not region.any():
+            raise ValueError("the shape is empty")
+    else:
+        if clean_edge:
+            region, wings = panel, True
+        if layout == 'SIZE':
+            tone = field
+    tiles = msc.fill(cols, rows, depth, R, region, tone, chance,
+                     wings, seed)
+    return tiles, cols, rows
+
+
+def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step,
+                    **fill_args):
+    """(verts, faces, mats, tiles) of a Carlson multi-scale panel,
+    centred and 2 across, each painting layer raised `step` above the one
+    below.  fill_args go to multiscale_tiles."""
+    tiles, cols, rows = multiscale_tiles(cols, depth, chance, seed,
+                                         **fill_args)
+    P = msc.pattern(cols, rows, depth, chance, motifs, seed,
+                    n=max(4 * (samples // 2), 12), tiles=tiles)
+    k = 2.0 / max(cols, rows)
+    c = np.array([0.5 * cols, 0.5 * rows])
     verts, faces, mats = [], [], []
     for d, layer, colour, poly in P:
         z = (d * 4 + layer) * step
         b0 = len(verts)
-        Q = (poly - 0.5 * cols) * k
+        Q = (poly - c) * k
         verts.extend((q[0], q[1], z) for q in Q)
         faces.append(tuple(range(b0, b0 + len(Q))))
         mats.append(colour)
-    return np.array(verts, float), faces, mats
+    return np.array(verts, float), faces, mats, tiles
 
 
 def build_complex(surface, tiling, size, torus_cells, tube_ratio,
@@ -502,8 +629,8 @@ if _IN_BLENDER:
                         "Rowe and Zucker's linked pair of toroids")
         text: StringProperty(
             name="Text", default="TRUCHET",
-            description="Text: what to write (letters, digits and "
-                        ". , ! ? - + = ' &); | starts a new line")
+            description="Text: what to write (letters, digits, \u03c0 "
+                        "and . , ! ? - + = ' &); | starts a new line")
         text_background: EnumProperty(
             name="Background",
             items=[('QUIET', "Dots",
@@ -522,6 +649,30 @@ if _IN_BLENDER:
             name="Split Chance", default=0.5, min=0.0, max=1.0,
             description="Multi-Scale: the chance that a tile is split into "
                         "four half-size tiles")
+        ms_layout: EnumProperty(
+            name="Layout", items=MS_LAYOUT_ITEMS, default='RANDOM',
+            description="Multi-Scale: how the tiles are sized and where "
+                        "they go")
+        ms_shape: EnumProperty(
+            name="Shape", items=MS_SHAPE_ITEMS, default='RING',
+            description="Multi-Scale: the shape to fill, or whose "
+                        "darkness sets the tile size")
+        ms_blur: FloatProperty(
+            name="Blur", default=0.0, min=0.0, max=0.5,
+            description="Multi-Scale: soften the shape before it is used, "
+                        "as a fraction of the panel's width; with Size "
+                        "from Shape the tiles then shrink gradually "
+                        "towards the shape instead of at its edge")
+        ms_fit_wings: BoolProperty(
+            name="Fit Wings", default=True,
+            description="Fill Shape: split tiles until their wings, not "
+                        "just their squares, clear the shape's edge, so "
+                        "the edge comes out clean (Carlson's correction)")
+        ms_clean_edge: BoolProperty(
+            name="Clean Panel Edge", default=False,
+            description="Random and Size from Shape: split the tiles "
+                        "along the panel's edge until no wing reaches "
+                        "past it, for a square-edged panel")
         ms_motifs: EnumProperty(
             name="Motifs", items=msc.MOTIF_SET_ITEMS, default='ARCS',
             description="Multi-Scale: which of Carlson's fifteen winged "
@@ -594,7 +745,7 @@ if _IN_BLENDER:
                                  self.conformal, self.sphere_grid,
                                  self.spherify)
 
-        def _picture(self):
+        def _pixels(self):
             pix = None
             if self.picture == 'IMAGE':
                 img = bpy.data.images.get(self.image_name)
@@ -610,14 +761,29 @@ if _IN_BLENDER:
                 a = a.reshape(h, w, 4)
                 pix = (0.2126 * a[..., 0] + 0.7152 * a[..., 1]
                        + 0.0722 * a[..., 2])
-            return picture_function(self.picture, pix, self.invert)
+            return pix
+
+        def _picture(self):
+            return picture_function(self.picture, self._pixels(),
+                                    self.invert)
 
         def _multiscale(self, context):
             L = 2.0 / self.ms_tiles
-            V, F, M = multiscale_mesh(self.ms_tiles, self.ms_depth,
-                                      self.ms_split, self.ms_motifs,
-                                      self.seed, self.samples,
-                                      0.002 * L)
+            use_pic = (self.ms_layout != 'RANDOM'
+                       and self.ms_shape == 'PICTURE')
+            try:
+                pic = (picture_array(self.picture, self._pixels())
+                       if use_pic else None)
+                V, F, M, tiles = multiscale_mesh(
+                    self.ms_tiles, self.ms_depth, self.ms_split,
+                    self.ms_motifs, self.seed, self.samples, 0.002 * L,
+                    layout=self.ms_layout, shape=self.ms_shape,
+                    text=self.text, picture=pic, blur=self.ms_blur,
+                    invert=self.invert, wings=self.ms_fit_wings,
+                    clean_edge=self.ms_clean_edge)
+            except ValueError as exc:
+                self.report({'ERROR'}, f"Multi-Scale: {exc}")
+                return {'CANCELLED'}
             me = bpy.data.meshes.new("Truchet Multi-Scale")
             me.from_pydata(V.tolist(), [], F)
             me.validate(clean_customdata=False)
@@ -633,11 +799,9 @@ if _IN_BLENDER:
                 o.select_set(False)
             obj.select_set(True)
             context.view_layer.objects.active = obj
-            n = sum(1 for _d, l, _c, _p in msc.pattern(
-                self.ms_tiles, self.ms_tiles, self.ms_depth, self.ms_split,
-                self.ms_motifs, self.seed, 4) if l == 0)
-            self.report({'INFO'}, f"{n} winged tiles over "
-                                  f"{self.ms_depth + 1} scales")
+            levels = len({d for *_r, d in tiles})
+            self.report({'INFO'}, f"{len(tiles)} winged tiles in "
+                                  f"{levels} sizes")
             return {'FINISHED'}
 
         def execute(self, context):
@@ -834,9 +998,26 @@ if _IN_BLENDER:
                 col = lay.column(align=True)
                 col.prop(self, 'ms_tiles')
                 col.prop(self, 'ms_depth')
-                col.prop(self, 'ms_split')
+                col.prop(self, 'ms_layout')
+                ml = self.ms_layout
+                if ml != 'SIZE':
+                    col.prop(self, 'ms_split')
                 col.prop(self, 'ms_motifs')
                 col.prop(self, 'seed')
+                if ml != 'RANDOM':
+                    col = lay.column(align=True)
+                    col.prop(self, 'ms_shape')
+                    if self.ms_shape == 'TEXT':
+                        col.prop(self, 'text')
+                    elif self.ms_shape == 'PICTURE':
+                        col.prop(self, 'picture')
+                        if self.picture == 'IMAGE':
+                            col.prop_search(self, 'image_name', bpy.data,
+                                            'images')
+                    col.prop(self, 'ms_blur')
+                    col.prop(self, 'invert')
+                lay.prop(self, 'ms_fit_wings' if ml == 'FILL'
+                         else 'ms_clean_edge')
                 lay.prop(self, 'samples')
                 return
             if a in ('IMAGE', 'TEXT'):
@@ -935,6 +1116,53 @@ if _IN_BLENDER:
             bpy.utils.unregister_class(c)
 
 
+def _selftest_multiscale_shapes():
+    # every layout and shape builds a finite panel inside the 2 m square
+    pic = picture_array('BALL', n=48)
+    for layout in ('FILL', 'SIZE'):
+        for shape in ('DISC', 'RING', 'TEXT', 'PICTURE'):
+            V, F, M, T = multiscale_mesh(
+                4, 3, 0.3, 'ARCS', 2, 6, 0.002, layout=layout,
+                shape=shape, text='\u03c0', picture=pic, blur=0.05,
+                wings=True, clean_edge=True)
+            if not len(F) or not np.all(np.isfinite(V)) or \
+                    np.abs(V[:, :2]).max() > 1.0 + 0.4:
+                raise AssertionError(f"multi-scale {layout} {shape}")
+    # the pi glyph exists and fills
+    T, cols, rows = multiscale_tiles(4, 4, 0.0, 0, 'FILL', 'TEXT',
+                                     text='\u03c0', wings=True)
+    if len(T) < 20 or cols != 4:
+        raise AssertionError("pi fill")
+    # Clean Panel Edge: no wing past the panel, and only the edge
+    # tiles are split by it
+    for edge in (False, True):
+        T, cols, rows = multiscale_tiles(3, 3, 0.5, 0, clean_edge=edge)
+        reach = max(max(-x, -y, x + s - cols, y + s - rows) + s / 3
+                    for x, y, s, _d in T)
+        if edge and reach > 0.5 ** 3 / 3 + 1e-9:
+            raise AssertionError("clean edge: a wing reaches past")
+        if not edge and abs(sum(s * s for *_r, s, _d in T) - 9) > 1e-9:
+            raise AssertionError("random panel coverage")
+    # Size from Shape: the tiles are smaller inside the disc than out
+    T, cols, rows = multiscale_tiles(6, 4, 0.0, 1, 'SIZE', 'DISC',
+                                     blur=0.04, wings=False)
+    r = [np.hypot(x + s / 2 - 3, y + s / 2 - 3) for x, y, s, _d in T]
+    inner = [s for (x, y, s, _d), q in zip(T, r) if q < 1.5]
+    outer = [s for (x, y, s, _d), q in zip(T, r) if q > 2.9]
+    if not inner or not outer or max(inner) >= min(outer):
+        raise AssertionError("size from shape: not finer inside")
+    # a grayscale ramp grades the size continuously: the mean level
+    # rises steadily from the light side to the dark
+    ramp = np.tile(np.linspace(1.0, 0.0, 64), (64, 1))
+    T, cols, rows = multiscale_tiles(8, 4, 0.0, 3, 'SIZE', 'PICTURE',
+                                     picture=ramp, wings=False)
+    lv = [np.mean([d for x, _y, s, d in T if a <= x + s / 2 < a + 2])
+          for a in (0, 2, 4, 6)]
+    if not all(b > a for a, b in zip(lv, lv[1:])) or lv[0] > 1 or \
+            lv[-1] < 2.5:
+        raise AssertionError(f"grayscale ramp levels {lv}")
+
+
 def _selftest():
     import time
     t0 = time.time()
@@ -1022,9 +1250,10 @@ def _selftest():
                                  True)
     if not ok or np.abs(Vr[:, :2]).max() > 1.0 + 1e-9 or 2 not in Mr:
         raise AssertionError("text panel")
-    Vm, Fm, Mm = multiscale_mesh(2, 2, 0.6, 'ALL', 1, 12, 0.002)
+    Vm, Fm, Mm, _T = multiscale_mesh(2, 2, 0.6, 'ALL', 1, 12, 0.002)
     if len(Fm) != len(Mm) or not np.all(np.isfinite(Vm)):
         raise AssertionError("multi-scale mesh")
+    _selftest_multiscale_shapes()
     tri = _triangulate(np.array([(0, 0), (2, 0), (2, 2), (1, 0.5),
                                  (0, 2)], float))
     if len(tri) != 3:

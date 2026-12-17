@@ -24,7 +24,14 @@
 # The fifteen motifs are Carlson's: the two arc tiles \ and /, the bars
 # - and |, the cross +, the dots +. and the four-pointed x., the four
 # "frowns" (one arc), and the four T tiles.  The geometry (radii s/3, s/6)
-# is read off his figures; the subdivision is his random quadtree.
+# is read off his figures; the subdivision is his random quadtree, or
+# his subdivision fill of a region: squares inside the region kept,
+# squares outside dropped, squares on its edge split again, with the
+# test made on the winged tile's whole bounding square so the edge comes
+# out clean (his Figures 15-17).  The fill also takes a tone -- a
+# grayscale picture, or a shape blurred -- that sets the tile size from
+# place to place, the level between two sizes dithered so the size
+# grades continuously.
 #
 # Pure Python + NumPy, no bpy.
 #
@@ -140,16 +147,150 @@ def subdivide(cols, rows, depth, chance, seed=0):
     return out
 
 
+class Raster:
+    """A pixel grid over the panel [0, cols] x [0, rows] (in top-tile
+    units), reaching past it by the wings of the largest tiles, for
+    testing a square against a region and averaging a tone over it.  Both
+    use summed-area tables, so a test costs four lookups whatever the
+    square's size."""
+
+    def __init__(self, cols, rows, depth, budget=4_000_000):
+        h = 0.25 * 0.5 ** depth           # four pixels to the finest tile
+        while (cols + 1) * (rows + 1) > budget * h * h:
+            h *= 2
+        pad = 1 / 3 + h
+        self.h, self.x0, self.y0 = h, -pad, -pad
+        self.cols, self.rows = cols, rows
+        self.nx = int(np.ceil((cols + 2 * pad) / h))
+        self.ny = int(np.ceil((rows + 2 * pad) / h))
+        self.X = self.x0 + (np.arange(self.nx) + 0.5) * h
+        self.Y = self.y0 + (np.arange(self.ny) + 0.5) * h
+
+    def grid(self):
+        """Pixel centres (X, Y), each (ny, nx)."""
+        return np.meshgrid(self.X, self.Y)
+
+    def panel(self):
+        """1 on the panel, 0 in the margin round it."""
+        X, Y = self.grid()
+        return ((X >= 0) & (X <= self.cols) & (Y >= 0)
+                & (Y <= self.rows)).astype(float)
+
+    @staticmethod
+    def table(a):
+        S = np.zeros((a.shape[0] + 1, a.shape[1] + 1))
+        S[1:, 1:] = np.asarray(a, float).cumsum(0).cumsum(1)
+        return S
+
+    def box(self, S, x0, y0, x1, y1):
+        """(sum, pixels) over the pixels whose centres lie in the box;
+        pixels counts those off the grid too, which hold nothing."""
+        h = self.h
+        i0 = int(np.ceil((x0 - self.x0) / h - 0.5))
+        i1 = int(np.floor((x1 - self.x0) / h - 0.5))
+        j0 = int(np.ceil((y0 - self.y0) / h - 0.5))
+        j1 = int(np.floor((y1 - self.y0) / h - 0.5))
+        n = max(i1 - i0 + 1, 0) * max(j1 - j0 + 1, 0)
+        a0, a1 = max(i0, 0), min(i1, self.nx - 1)
+        b0, b1 = max(j0, 0), min(j1, self.ny - 1)
+        if a1 < a0 or b1 < b0:
+            return 0.0, n
+        return (S[b1 + 1, a1 + 1] - S[b0, a1 + 1] - S[b1 + 1, a0]
+                + S[b0, a0]), n
+
+    def blur(self, a, sigma):
+        """Gaussian blur of a raster, sigma in tile units (three box
+        passes along each axis)."""
+        s = sigma / self.h
+        r = int(round((np.sqrt(4 * s * s + 1) - 1) / 2))
+        if r < 1:
+            return a
+        for axis in (0, 1):
+            for _ in range(3):
+                a = _box1(a, r, axis)
+        return a
+
+
+def _box1(a, r, axis):
+    a = np.moveaxis(a, axis, -1)
+    w = [(0, 0)] * (a.ndim - 1) + [(r + 1, r)]
+    c = np.pad(a, w, mode='edge').cumsum(-1)
+    out = (c[..., 2 * r + 1:] - c[..., :-(2 * r + 1)]) / (2 * r + 1)
+    return np.moveaxis(out, -1, axis)
+
+
+def fill(cols, rows, depth, raster=None, region=None, tone=None,
+         chance=0.5, wings=True, seed=0):
+    """Carlson's subdivision fill.  Start from a cols x rows grid of unit
+    squares and recurse: a square wholly outside `region` is dropped, one
+    wholly inside is kept, and one straddling its edge is split again,
+    down to `depth` halvings, where it is kept if mostly inside.  With
+    `wings` the inside test is made on the winged tile's bounding square
+    (the content square grown by the s/3 reach of the corner wings)
+    rather than the bare square -- Carlson's correction, which keeps the
+    wings of large tiles from poking ragged bumps past the edge.
+
+    A square that is kept may still be split: with `tone` (a raster of
+    fineness in [0, 1]) its mean tone t asks for level t * depth, and the
+    fractional part is dithered -- split with probability t * depth - d --
+    so sizes change gradually with the tone; without it, with probability
+    `chance`.  region and tone are rasters on `raster`.  [(x, y, s, d)]."""
+    rng = random.Random(seed)
+    Sm = raster.table(region) if region is not None else None
+    St = raster.table(tone) if tone is not None else None
+    e = 1 / 3 if wings else 0.0
+    out = []
+
+    def rec(x, y, s, d):
+        deeper = d < depth
+        if Sm is not None:
+            c, n = raster.box(Sm, x, y, x + s, y + s)
+            if c <= 0:
+                return
+            g = e * s
+            cw, nw = raster.box(Sm, x - g, y - g, x + s + g, y + s + g)
+            if cw < nw:                              # on the edge
+                if deeper:
+                    split(x, y, s, d)
+                elif 2 * c >= n:
+                    out.append((x, y, s, d))
+                return
+        if deeper:
+            if St is not None:
+                t, n = raster.box(St, x, y, x + s, y + s)
+                p = min(max(t / max(n, 1) * depth - d, 0.0), 1.0)
+            else:
+                p = chance
+            if rng.random() < p:
+                split(x, y, s, d)
+                return
+        out.append((x, y, s, d))
+
+    def split(x, y, s, d):
+        h = s / 2
+        for dx in (0, h):
+            for dy in (0, h):
+                rec(x + dx, y + dy, h, d + 1)
+
+    for i in range(cols):
+        for j in range(rows):
+            rec(float(i), float(j), 1.0, 0)
+    return out
+
+
 def pattern(cols=3, rows=3, depth=3, chance=0.5, motifs='ARCS', seed=0,
-            n=24):
+            n=24, tiles=None):
     """The layered polygons of a multi-scale pattern:
     [(level, layer, colour, polygon in plane coordinates)], colour 0 the
     dark ink, 1 the light.  Level-0 tiles are dark on light; the colours
-    swap at every halving.  Sorted in painting order."""
+    swap at every halving.  Sorted in painting order.  `tiles`, a list
+    of (x, y, size, level) from fill(), replaces the random subdivision."""
     rng = random.Random(seed * 31 + 7)
     names = MOTIF_SETS[motifs] if isinstance(motifs, str) else list(motifs)
     out = []
-    for x, y, s, d in subdivide(cols, rows, depth, chance, seed):
+    if tiles is None:
+        tiles = subdivide(cols, rows, depth, chance, seed)
+    for x, y, s, d in tiles:
         motif = names[rng.randrange(len(names))]
         for layer, fg, P in tile_layers(motif, n):
             light = (not fg) ^ (d & 1)
@@ -193,6 +334,70 @@ def _selftest():
     area = sum(s * s for _x, _y, s, _d in tiles)
     if abs(area - 6.0) > 1e-12:
         raise AssertionError("subdivision does not cover the grid")
+    _selftest_fill()
     print(f"truchet_multiscale: 15 motifs, {len(tiles)} tiles over a 3 x 2 "
           f"grid, wing/dot radii and colour inversion consistent")
     print("RESULT: OK")
+
+
+def _selftest_fill():
+    # no region and no tone: fill is the random quadtree
+    R = Raster(3, 2, 3)
+    T = fill(3, 2, 3, R, chance=0.5, seed=1)
+    if abs(sum(s * s for _x, _y, s, _d in T) - 6.0) > 1e-12:
+        raise AssertionError("fill without a region does not cover")
+    # Carlson's annulus (Figures 15-17)
+    n, depth = 4, 4
+    R = Raster(n, n, depth)
+    X, Y = R.grid()
+    r = np.hypot(X - n / 2, Y - n / 2)
+    ring = ((r <= 1.9) & (r >= 0.8)).astype(float)
+    Sm = R.table(ring)
+    plain = fill(n, n, depth, R, ring, chance=0.0, wings=False)
+    fixed = fill(n, n, depth, R, ring, chance=0.0, wings=True)
+    for T, g in ((plain, 0.0), (fixed, 1 / 3)):
+        for x, y, s, d in T:
+            c, m = R.box(Sm, x, y, x + s, y + s)
+            if c <= 0:
+                raise AssertionError("a tile wholly outside the ring")
+            if d < depth:
+                cw, mw = R.box(Sm, x - g * s, y - g * s, x + s + g * s,
+                               y + s + g * s)
+                if cw < mw:
+                    raise AssertionError("a coarse tile on the ring's edge")
+    if len({d for *_r, d in fixed}) < 3:
+        raise AssertionError("the ring fill used too few sizes")
+    # the correction only ever subdivides more, and does so here
+    fine = lambda T: sum(1 for *_r, d in T if d == depth)
+    if fine(fixed) <= fine(plain):
+        raise AssertionError("the wing correction changed nothing")
+    # the ring's area, to within the finest band along its two edges
+    area = sum(s * s for _x, _y, s, _d in fixed)
+    exact = pi * (1.9 ** 2 - 0.8 ** 2)
+    band = 2 * pi * (1.9 + 0.8) * 0.5 ** depth
+    if abs(area - exact) > band:
+        raise AssertionError(f"ring area {area:.3f} vs {exact:.3f}")
+    # tone: level t * depth, the fraction dithered
+    n, depth = 20, 2
+    R = Raster(n, n, depth)
+    flat = lambda t: np.full((R.ny, R.nx), t)
+    for t, want in ((0.0, {0}), (1.0, {2}), (0.5, {1})):
+        got = {d for *_r, d in fill(n, n, depth, R, tone=flat(t))}
+        if got != want:
+            raise AssertionError(f"tone {t}: levels {got}, not {want}")
+    T = fill(n, n, depth, R, tone=flat(0.25), seed=3)
+    split = sum(s * s for *_r, s, d in T if d == 1) / (n * n)
+    if {d for *_r, d in T} != {0, 1} or abs(split - 0.5) > 0.1:
+        raise AssertionError(f"tone 0.25 should split half: {split:.2f}")
+    # the blur keeps the total, and turns a step into a ramp
+    R4 = Raster(4, 4, 4)
+    X4, _Y4 = R4.grid()
+    step = (X4 < 2).astype(float)
+    b = R4.blur(step, 0.3)
+    row = b[R4.ny // 2]
+    if abs(b.sum() - step.sum()) > 1e-6 * step.size or \
+            np.any(np.diff(row) > 1e-12) or not 0.3 < np.interp(
+                2.0, R4.X, row) < 0.7:
+        raise AssertionError("blur")
+    print(f"truchet_multiscale: ring fill {len(plain)} tiles plain, "
+          f"{len(fixed)} wing-corrected; tone dithers levels")
