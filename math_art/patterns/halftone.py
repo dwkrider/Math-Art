@@ -96,6 +96,29 @@ def procedural(kind, size=256):
     return Picture(lum)
 
 
+def fit_uv(points, extent, aspect):
+    """(u, v) of 2-D points for a picture of the given aspect fitted to
+    cover the bounding box of `extent` (more points), centred, keeping
+    its aspect ratio."""
+    points = np.asarray(points, float)
+    ext = np.asarray(extent, float)
+    lo, hi = ext.min(axis=0), ext.max(axis=0)
+    size = np.maximum(hi - lo, 1e-9)
+    mid = (lo + hi) / 2.0
+    # cover: the image's shorter side spans the patch's matching side
+    span = max(size[0] / aspect, size[1])             # image height
+    return ((points[:, 0] - mid[0]) / (span * aspect) + 0.5,
+            (points[:, 1] - mid[1]) / span + 0.5)
+
+
+def ink(picture, u, v, gamma=1.0, invert=False):
+    """The halftone's ink in [0, 1] at (u, v): 1 under black (0 under
+    white with invert), bent by gamma."""
+    L = picture(u, v)
+    k = L if invert else 1.0 - L
+    return np.clip(k, 0.0, 1.0) ** float(gamma)
+
+
 def tile_scales(polys, picture, min_scale=0.15, max_scale=1.0,
                 gamma=1.0, invert=False):
     """One scale per tile, from the picture's brightness at the tile's
@@ -103,17 +126,9 @@ def tile_scales(polys, picture, min_scale=0.15, max_scale=1.0,
     centred, keeping its aspect ratio."""
     cents = np.array([polygon_centroid(p) for p in polys])
     pts = np.vstack([np.asarray(p, float) for p in polys])
-    lo, hi = pts.min(axis=0), pts.max(axis=0)
-    size = np.maximum(hi - lo, 1e-9)
-    mid = (lo + hi) / 2.0
-    # cover: the image's shorter side spans the patch's matching side
-    span = max(size[0] / picture.aspect, size[1])     # image height
-    u = (cents[:, 0] - mid[0]) / (span * picture.aspect) + 0.5
-    v = (cents[:, 1] - mid[1]) / span + 0.5
-    L = picture(u, v)
-    ink = L if invert else 1.0 - L
-    ink = np.clip(ink, 0.0, 1.0) ** float(gamma)
-    return list(min_scale + (max_scale - min_scale) * ink)
+    u, v = fit_uv(cents, pts, picture.aspect)
+    k = ink(picture, u, v, gamma, invert)
+    return list(min_scale + (max_scale - min_scale) * k)
 
 
 def _ccw(p):
