@@ -71,7 +71,7 @@ try:
                                    conformal_ratio, cube_sphere, homology,
                                    mean_edge, plane_complex, torus_complex,
                                    Complex, text_complex, main_piece,
-                                   glyph_pixels)
+                                   glyph_pixels, even_torus_complex)
     from .patterns import truchet_multiscale as msc
     from .patterns.ribbon import miter_ribbon, band_ribbon_faces
     from .tiling_generator import TILING_ITEMS, substrate_faces
@@ -80,7 +80,7 @@ except ImportError:                       # flat import outside the package
                                   conformal_ratio, cube_sphere, homology,
                                   mean_edge, plane_complex, torus_complex,
                                   Complex, text_complex, main_piece,
-                                  glyph_pixels)
+                                  glyph_pixels, even_torus_complex)
     from patterns import truchet_multiscale as msc
     from patterns.ribbon import miter_ribbon, band_ribbon_faces
     from tiling_generator import TILING_ITEMS, substrate_faces
@@ -360,15 +360,29 @@ def multiscale_mesh(cols, depth, chance, motifs, seed, samples, step,
     return np.array(verts, float), faces, mats, (tiles, cols, rows)
 
 
+def torus_winding(P, R):
+    """(p, q) for a closed polyline on a torus of ring radius R: how many
+    times it winds round the tube and round the central axis."""
+    P = np.vstack([P, P[:1]])
+    v = np.unwrap(np.arctan2(P[:, 1], P[:, 0]))
+    u = np.unwrap(np.arctan2(P[:, 2], np.hypot(P[:, 0], P[:, 1]) - R))
+    return (int(round((u[-1] - u[0]) / (2 * pi))),
+            int(round((v[-1] - v[0]) / (2 * pi))))
+
+
 def build_complex(surface, tiling, size, torus_cells, tube_ratio,
-                  conformal, sphere_grid, spherify):
-    """The face complex for a surface choice (not the active object)."""
+                  conformal, sphere_grid, spherify, even=False):
+    """The face complex for a surface choice (not the active object).
+    `even` lays the torus out in tiles of one size (even_torus_complex)
+    instead of a grid."""
     if surface == 'PLANE':
         return plane_complex(substrate_faces(tiling, size, size))
     if surface == 'TORUS':
         R = 1.0 / (1.0 + tube_ratio)
         r = tube_ratio * R
         n = max(torus_cells, 3)
+        if even:
+            return even_torus_complex(R, r, max(n, 8))
         m = max(1, int(round(n * conformal_ratio(R, r))))
         return torus_complex(R, r, m, n, conformal=conformal)
     if surface == 'SPHERE':
@@ -617,6 +631,15 @@ if _IN_BLENDER:
             name="Tube Ratio", default=0.4, min=0.1, max=0.9,
             description="Torus: tube radius as a fraction of the ring "
                         "radius")
+        even_tiles: BoolProperty(
+            name="Even Tiles", default=False,
+            description="Torus: tiles of one size all over, inside the "
+                        "hole as well as outside -- rings evenly spaced "
+                        "round the tube, each with as many tiles as its "
+                        "length holds, joined where the count changes by "
+                        "splitting a tile into four.  A grid cannot do "
+                        "this: with the same count in every ring, the "
+                        "tiles inside the hole are smaller")
         conformal: BoolProperty(
             name="Square Cells", default=True,
             description="Torus: space the rings so every cell is square "
@@ -821,7 +844,7 @@ if _IN_BLENDER:
             return build_complex(self.surface, self.tiling, self.size,
                                  self.torus_cells, self.tube_ratio,
                                  self.conformal, self.sphere_grid,
-                                 self.spherify)
+                                 self.spherify, self.even_tiles)
 
         def _pixels(self):
             pix = None
@@ -1100,6 +1123,14 @@ if _IN_BLENDER:
             idx = [0] * len(lines)
             if self.color_by == 'LOOP':
                 idx = list(range(len(lines)))
+            elif self.color_by == 'HOMOLOGY' and self.surface == 'TORUS'                     and tr.cx.addr is None and tr.cx.torus is not None:
+                classes = {}
+                for i, (P, closed, _steps) in enumerate(lines):
+                    pq = torus_winding(P, tr.cx.torus[0]) if closed                         else None
+                    if pq is not None and (pq[0] < 0 or
+                                           (pq[0] == 0 and pq[1] < 0)):
+                        pq = (-pq[0], -pq[1])
+                    idx[i] = classes.setdefault(pq, len(classes))
             elif self.color_by == 'HOMOLOGY' and self.surface == 'TORUS':
                 n = max(self.torus_cells, 3)
                 m = max(1, int(round(n * conformal_ratio(
@@ -1218,7 +1249,9 @@ if _IN_BLENDER:
             elif s == 'TORUS':
                 col.prop(self, 'torus_cells')
                 col.prop(self, 'tube_ratio')
-                col.prop(self, 'conformal')
+                col.prop(self, 'even_tiles')
+                if not self.even_tiles:
+                    col.prop(self, 'conformal')
             elif s == 'SPHERE':
                 col.prop(self, 'sphere_grid')
                 col.prop(self, 'spherify')
@@ -1317,6 +1350,13 @@ def _selftest_multiscale_shapes():
     if rows != 6 or not T or min(rr) < 0.8 or max(rr) > 2.9:
         raise AssertionError(f"font-outline fill {rows} "
                              f"{min(rr):.2f} {max(rr):.2f}")
+    # winding of a (2, 1) torus knot drawn as a polyline
+    tt = np.linspace(0, 2 * pi, 200, endpoint=False)
+    knot = np.column_stack([(0.7 + 0.3 * np.cos(3 * tt)) * np.cos(2 * tt),
+                            (0.7 + 0.3 * np.cos(3 * tt)) * np.sin(2 * tt),
+                            0.3 * np.sin(3 * tt)])
+    if torus_winding(knot, 0.7) != (3, 2):
+        raise AssertionError("torus winding")
     # Curves: closed outlines of the dark regions, inside the frame
     V, F, M, (T, cols, rows) = multiscale_mesh(3, 2, 0.5, 'ARCS', 1, 6,
                                                0.002)
@@ -1383,6 +1423,8 @@ def _selftest():
     # curved surfaces: torus (odd and even), sphere; skin triangulates
     for surf, kw in (('TORUS', dict(torus_cells=12, tube_ratio=0.4)),
                      ('TORUS', dict(torus_cells=11, tube_ratio=0.4)),
+                     ('TORUS', dict(torus_cells=16, tube_ratio=0.5,
+                                    even=True)),
                      ('SPHERE', dict(sphere_grid=3, spherify=True))):
         args = dict(tiling='SQUARE', size=1, torus_cells=12,
                     tube_ratio=0.4, conformal=True, sphere_grid=1,
@@ -1394,6 +1436,8 @@ def _selftest():
         Vr, Fr, Mr, ok = region_mesh(tr, 6, 'CIRCULAR', KAPPA, 0, 0, False)
         if surf == 'SPHERE' and not ok:
             raise AssertionError("sphere must 2-colour")
+        if kw.get('even') and not ok:
+            raise AssertionError("even torus must 2-colour")
         if np.abs(Vr).max() > 1.0 + 1e-6:
             raise AssertionError(f"{surf} exceeds the 2 m cube")
     # crossing tiles bridge; bands build on the plane

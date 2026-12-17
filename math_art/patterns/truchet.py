@@ -140,6 +140,7 @@ class Complex:
         self.addr = addr
         self.project = project
         self.sphere_radius = None     # set when the faces tile a sphere
+        self.torus = None             # (R, r) when it tiles a torus
         if edges is None:
             edges = []
             for f in self.faces:
@@ -1754,8 +1755,143 @@ def torus_complex(R, r, m, n, conformal=True):
                           vid(i + 1, j)])
             addr.append((i, j))
             edges.append(_grid_edges(i, j, m, n, 'ji'))
-    return Complex(verts, faces, 'BILINEAR', addr, edges,
-                   project=torus_projection(R, r))
+    cx = Complex(verts, faces, 'BILINEAR', addr, edges,
+                 project=torus_projection(R, r))
+    cx.torus = (R, r)
+    return cx
+
+
+def _even_count(x, lo=4):
+    return max(lo, 2 * int(round(x / 2)))
+
+
+def even_torus_complex(R, r, n, relax=20, _nudge=0):
+    """A torus of revolution covered by quads of nearly one size: n cells
+    around the axis at the tube's top (radius R), rings spaced evenly
+    round the tube, and each ring given as many cells as its
+    circumference holds -- more on the outside of the hole than the
+    inside.  Where the count changes between two rings, one cell becomes
+    three by the all-quad transition (a cell split into a lower quad and
+    three upper ones), so every face stays a quad and every cycle of
+    vertices keeps the parity the two-colouring needs.  The vertices are
+    then relaxed on the torus (umbrella smoothing, re-projected) so the
+    cells even out.  No torus of revolution has a flat grid of equal
+    squares, since it is curved; this trades the conformal grid's
+    shrinking cells on the inside for a few odd-sized cells where the
+    count changes."""
+    ell = 2 * pi * R / n
+    m = _even_count(2 * pi * r / ell)
+    us = 2 * pi * np.arange(m) / m
+    N = [_even_count(2 * pi * (R + r * cos(u)) / ell) for u in us]
+    golden = 0.6180339887498949
+    uv = []
+    ring = []
+    for i, u in enumerate(us):
+        phase = 2 * pi * ((i * golden) % 1.0) / N[i]
+        ring.append(list(range(len(uv), len(uv) + N[i])))
+        uv.extend((u, phase + 2 * pi * k / N[i]) for k in range(N[i]))
+    faces = []
+    for i in range(m):
+        lo, hi = ring[i], ring[(i + 1) % m]
+        u0, u1 = us[i], us[i] + 2 * pi / m
+        flip = len(hi) < len(lo)
+        if flip:                          # build from the shorter ring
+            lo, hi = hi, lo
+            u0, u1 = u1, u0
+        a, b = len(lo), len(hi)
+        c = (b - a) // 2
+        if c > a:
+            raise ValueError("tube too fat for the transition")
+        # start the upper ring above the lower ring's first vertex
+        v0 = uv[lo[0]][1]
+        shift = min(range(b), key=lambda t: abs(
+            ((uv[hi[t]][1] - v0 + pi) % (2 * pi)) - pi))
+        if i == 0:
+            shift += _nudge
+        hi = hi[shift % b:] + hi[:shift % b]
+        off = ((i * golden * 3.7) % 1.0) * a / max(c, 1)
+        sel = {int((k + 0.5) * a / c + off) % a for k in range(c)} \
+            if c else set()
+        while len(sel) < c:               # (never, but keep the count)
+            sel.add(next(j for j in range(a) if j not in sel))
+        t = 0
+        new = []
+        for j in range(a):
+            B0, B1 = lo[j], lo[(j + 1) % a]
+            T = [hi[(t + q) % b] for q in range(4)]
+            if j in sel:
+                vb0 = uv[B0][1]
+                vb1 = vb0 + ((uv[B1][1] - vb0) % (2 * pi))
+                um = 0.5 * (u0 + u1)
+                q1, q2 = len(uv), len(uv) + 1
+                uv.append((um, vb0 + (vb1 - vb0) / 3))
+                uv.append((um, vb0 + 2 * (vb1 - vb0) / 3))
+                new += [[B0, B1, q2, q1], [B0, q1, T[1], T[0]],
+                        [q1, q2, T[2], T[1]], [q2, B1, T[3], T[2]]]
+                t += 3
+            else:
+                new.append([B0, B1, T[1], T[0]])
+                t += 1
+        if t != b:
+            raise AssertionError("transition count")
+        faces += [f[::-1] for f in new] if flip else new
+    if _nudge == 0 and not _bipartite(faces, len(uv)):
+        return even_torus_complex(R, r, n, relax, 1)
+    uv = np.array(uv, float)
+    # straighten the cells: slide each ring vertex along its own ring
+    # (u fixed, so the rings stay evenly spaced round the tube) to the
+    # mean of its neighbours, and move the transition vertices freely
+    nb = [set() for _ in range(len(uv))]
+    for f in faces:
+        for k in range(4):
+            nb[f[k]].update((f[k - 1], f[(k + 1) % 4]))
+    rows = np.repeat(np.arange(len(uv)), [len(q) for q in nb])
+    cols = np.array([q for s_ in nb for q in s_])
+    deg = np.array([len(q) for q in nb], float)
+    free = np.zeros(len(uv), bool)
+    free[sum(N):] = True
+    for _ in range(relax):
+        dv = (uv[cols, 1] - uv[rows, 1] + pi) % (2 * pi) - pi
+        du = uv[cols, 0] - uv[rows, 0]
+        du = (du + pi) % (2 * pi) - pi
+        sv = np.zeros(len(uv))
+        su = np.zeros(len(uv))
+        np.add.at(sv, rows, dv)
+        np.add.at(su, rows, du)
+        uv[:, 1] += 0.5 * sv / deg
+        uv[free, 0] += 0.5 * su[free] / deg[free]
+    V = np.column_stack([(R + r * np.cos(uv[:, 0])) * np.cos(uv[:, 1]),
+                         (R + r * np.cos(uv[:, 0])) * np.sin(uv[:, 1]),
+                         r * np.sin(uv[:, 0])])
+    project = torus_projection(R, r)
+    cx = Complex(V, faces, 'BILINEAR', project=project)
+    cx.torus = (R, r)
+    return cx
+
+
+def _bipartite(faces, nv):
+    """Can the vertices be 2-coloured along the edges of these faces?"""
+    adj = [[] for _ in range(nv)]
+    for f in faces:
+        for k in range(len(f)):
+            a, b = f[k], f[(k + 1) % len(f)]
+            adj[a].append(b)
+            adj[b].append(a)
+    col = [-1] * nv
+    for s0 in range(nv):
+        if col[s0] >= 0:
+            continue
+        col[s0] = 0
+        stack = [s0]
+        while stack:
+            x = stack.pop()
+            for y in adj[x]:
+                if col[y] < 0:
+                    col[y] = 1 - col[x]
+                    stack.append(y)
+                elif col[y] == col[x]:
+                    return False
+    return True
 
 
 def cube_complex():
@@ -1964,9 +2100,42 @@ def cube_census():
 # Self-test
 # --------------------------------------------------------------------
 
+def _selftest_even_torus():
+    # even-size torus: a quad torus (chi 0), 2-colourable, with tiles
+    # the same size inside the hole as outside, where the conformal grid
+    # differs several-fold
+    for t in (0.2, 0.4, 0.7):
+        R = 1 / (1 + t)
+        r = t * R
+        cx = even_torus_complex(R, r, 32)
+        E = {tuple(sorted((f[k], f[(k + 1) % 4]))) for f in cx.faces
+             for k in range(4)}
+        if any(len(f) != 4 for f in cx.faces) or                 len(cx.V) - len(E) + len(cx.faces) != 0:
+            raise AssertionError("even torus is not a quad torus")
+        if not _bipartite(cx.faces, len(cx.V)):
+            raise AssertionError("even torus cannot be 2-coloured")
+        P = cx.V[np.array(cx.faces)]
+        A = 0.5 * (np.linalg.norm(np.cross(P[:, 1] - P[:, 0],
+                                           P[:, 2] - P[:, 0]), axis=1)
+                   + np.linalg.norm(np.cross(P[:, 2] - P[:, 0],
+                                             P[:, 3] - P[:, 0]), axis=1))
+        rho = np.hypot(P[:, :, 0].mean(1), P[:, :, 1].mean(1))
+        ratio = A[rho > R + 0.5 * r].mean() / A[rho < R - 0.5 * r].mean()
+        if not 0.85 < ratio < 1.2:
+            raise AssertionError(f"even torus t={t}: outside/inside "
+                                 f"tile size {ratio:.2f}")
+        if np.abs(np.linalg.norm(cx.project(cx.V)[0] - cx.V, axis=1)).max()                 > 1e-9:
+            raise AssertionError("even torus vertices off the surface")
+        tr = Truchet(cx, 1, 'CORNERS')
+        tr.assemble('RANDOM', seed=3)
+        if not tr.two_colouring()[0]:
+            raise AssertionError("even torus colouring")
+
+
 def _selftest():
     import time
     t0 = time.time()
+    _selftest_even_torus()
     # Catalan counts of the tile sets
     want = {(4, 1): 2, (6, 1): 5, (8, 1): 14, (3, 2): 5, (4, 2): 14}
     for (n, k), c in want.items():
