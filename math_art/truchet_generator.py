@@ -61,6 +61,7 @@ bl_info = {
     "category": "Add Mesh",
 }
 
+import os
 from math import pi, sin
 
 import numpy as np
@@ -223,19 +224,51 @@ def text_shape(text):
     return bm, w, h
 
 
+def triangles_mask(tris, u, v):
+    """Which points of the grid u x v (ascending 1-D axes) lie in any of
+    the triangles tris (N, 3, 2): a (len(v), len(u)) boolean array."""
+    M = np.zeros((len(v), len(u)), bool)
+    for a, b, c in np.asarray(tris, float):
+        lo = np.minimum(np.minimum(a, b), c)
+        hi = np.maximum(np.maximum(a, b), c)
+        i0, i1 = np.searchsorted(u, lo[0]), np.searchsorted(u, hi[0], 'right')
+        j0, j1 = np.searchsorted(v, lo[1]), np.searchsorted(v, hi[1], 'right')
+        if i0 >= i1 or j0 >= j1:
+            continue
+        U, V = np.meshgrid(u[i0:i1], v[j0:j1])
+        e = [(q[0] - p[0]) * (V - p[1]) - (q[1] - p[1]) * (U - p[0])
+             for p, q in ((a, b), (b, c), (c, a))]
+        M[j0:j1, i0:i1] |= (((e[0] >= 0) & (e[1] >= 0) & (e[2] >= 0))
+                            | ((e[0] <= 0) & (e[1] <= 0) & (e[2] <= 0)))
+    return M
+
+
 def multiscale_tiles(cols, depth, chance, seed, layout='RANDOM',
                      shape='DISC', text='', picture=None, blur=0.0,
-                     invert=False, wings=False, clean_edge=False):
+                     invert=False, wings=False, clean_edge=False,
+                     glyphs=None):
     """(tiles, cols, rows) of a multi-scale panel: [(x, y, size,
     level)] in top-tile units over a cols x rows panel.  `picture` is a
     square brightness array (picture_array); `blur` is in fractions of
     the panel's width.  `wings` makes Fill Shape test the winged tile's
     bounding square (Carlson's correction); `clean_edge` treats the panel
-    itself as the region, so no wing reaches past its edge."""
+    itself as the region, so no wing reaches past its edge.  `glyphs`,
+    triangles (N, 3, 2) of text set in a real font, replaces the pixel
+    font for the Text shape."""
     rows = cols
     bm = None
+    text_tris = shape == 'TEXT' and glyphs is not None and len(glyphs)
     if layout != 'RANDOM' and shape == 'TEXT':
-        bm, w, h = text_shape(text)
+        if text_tris:
+            g = np.asarray(glyphs, float)
+            lo = g.reshape(-1, 2).min(0)
+            hi = g.reshape(-1, 2).max(0)
+            margin = 0.06 * (hi[1] - lo[1])
+            lo, hi = lo - margin, hi + margin
+            w, h = hi - lo
+            bm = True
+        else:
+            bm, w, h = text_shape(text)
         rows = max(1, int(round(cols * h / w)))
     R = msc.Raster(cols, rows, depth)
     panel = R.panel()
@@ -255,13 +288,20 @@ def multiscale_tiles(cols, depth, chance, seed, layout='RANDOM',
                 raise ValueError("the text has no drawable characters")
             q = cols / w
             oy = 0.5 * (rows - h * q)
+            if text_tris:
+                field = triangles_mask(
+                    g, R.X / q + lo[0], (R.Y - oy) / q + lo[1]
+                ).astype(float)
+            else:
+                field = None
+        if shape == 'TEXT' and field is None:
             ia = np.floor(X / q).astype(int)
             ib = np.floor((Y - oy) / q).astype(int)
             ok = (ia >= 0) & (ia < w) & (ib >= 0) & (ib < h)
             field = np.zeros(X.shape)
             field[ok] = bm[ib[ok], ia[ok]]
             sigma = np.hypot(sigma, 0.3 * q)       # round the pixels
-        else:
+        elif shape == 'PICTURE':
             if picture is None:
                 raise ValueError("no picture to use")
             m = picture.shape[0]
@@ -657,6 +697,19 @@ if _IN_BLENDER:
             name="Shape", items=MS_SHAPE_ITEMS, default='RING',
             description="Multi-Scale: the shape to fill, or whose "
                         "darkness sets the tile size")
+        ms_font: EnumProperty(
+            name="Font",
+            items=[('BLENDER', "Blender",
+                    "Blender's built-in font, with smooth outlines"),
+                   ('FILE', "Font File",
+                    "A TrueType or OpenType font file of your choice"),
+                   ('PIXEL', "Pixel", "The blocky 5 x 7 pixel font")],
+            default='BLENDER',
+            description="Multi-Scale Text shape: the typeface")
+        ms_font_file: StringProperty(
+            name="Font File", default="", subtype='FILE_PATH',
+            description="Multi-Scale Text shape: a .ttf or .otf font, "
+                        "e.g. from C:\\Windows\\Fonts")
         ms_blur: FloatProperty(
             name="Blur", default=0.0, min=0.0, max=0.5,
             description="Multi-Scale: soften the shape before it is used, "
@@ -767,6 +820,42 @@ if _IN_BLENDER:
             return picture_function(self.picture, self._pixels(),
                                     self.invert)
 
+        def _glyphs(self, context):
+            """Triangles (N, 3, 2) of the text set in the chosen font,
+            from a temporary Blender text object."""
+            cu = bpy.data.curves.new("Truchet Text Shape", 'FONT')
+            try:
+                cu.body = self.text.replace('|', '\n')
+                cu.align_x = 'CENTER'
+                cu.resolution_u = 8
+                if self.ms_font == 'FILE':
+                    path = bpy.path.abspath(self.ms_font_file)
+                    if not path or not os.path.isfile(path):
+                        raise ValueError("choose a .ttf or .otf Font File")
+                    try:
+                        cu.font = bpy.data.fonts.load(path,
+                                                      check_existing=True)
+                    except RuntimeError as exc:
+                        raise ValueError(f"cannot load the font: {exc}")
+                ob = bpy.data.objects.new("Truchet Text Shape", cu)
+                context.collection.objects.link(ob)
+                try:
+                    ev = ob.evaluated_get(context.evaluated_depsgraph_get())
+                    me = ev.to_mesh()
+                    me.calc_loop_triangles()
+                    co = np.array([v.co[:2] for v in me.vertices], float)
+                    tri = np.array([t.vertices[:]
+                                    for t in me.loop_triangles], int)
+                    ev.to_mesh_clear()
+                finally:
+                    bpy.data.objects.remove(ob)
+            finally:
+                bpy.data.curves.remove(cu)
+            if not len(tri):
+                raise ValueError("the text has no drawable characters in "
+                                 "this font")
+            return co[tri]
+
         def _multiscale(self, context):
             L = 2.0 / self.ms_tiles
             use_pic = (self.ms_layout != 'RANDOM'
@@ -774,13 +863,17 @@ if _IN_BLENDER:
             try:
                 pic = (picture_array(self.picture, self._pixels())
                        if use_pic else None)
+                glyphs = (self._glyphs(context)
+                          if self.ms_layout != 'RANDOM'
+                          and self.ms_shape == 'TEXT'
+                          and self.ms_font != 'PIXEL' else None)
                 V, F, M, tiles = multiscale_mesh(
                     self.ms_tiles, self.ms_depth, self.ms_split,
                     self.ms_motifs, self.seed, self.samples, 0.002 * L,
                     layout=self.ms_layout, shape=self.ms_shape,
                     text=self.text, picture=pic, blur=self.ms_blur,
                     invert=self.invert, wings=self.ms_fit_wings,
-                    clean_edge=self.ms_clean_edge)
+                    clean_edge=self.ms_clean_edge, glyphs=glyphs)
             except ValueError as exc:
                 self.report({'ERROR'}, f"Multi-Scale: {exc}")
                 return {'CANCELLED'}
@@ -1009,6 +1102,9 @@ if _IN_BLENDER:
                     col.prop(self, 'ms_shape')
                     if self.ms_shape == 'TEXT':
                         col.prop(self, 'text')
+                        col.prop(self, 'ms_font')
+                        if self.ms_font == 'FILE':
+                            col.prop(self, 'ms_font_file')
                     elif self.ms_shape == 'PICTURE':
                         col.prop(self, 'picture')
                         if self.picture == 'IMAGE':
@@ -1133,6 +1229,29 @@ def _selftest_multiscale_shapes():
                                      text='\u03c0', wings=True)
     if len(T) < 20 or cols != 4:
         raise AssertionError("pi fill")
+    # a real font arrives as triangles: two halves of a square cover
+    # exactly the square, and an 'O' (a triangulated annulus) fills as
+    # a ring with its hole left empty
+    u = (np.arange(40) + 0.5) / 20
+    M = triangles_mask([[(0.5, 0.5), (1.5, 0.5), (1.5, 1.5)],
+                        [(0.5, 0.5), (1.5, 1.5), (0.5, 1.5)]], u, u)
+    U, V = np.meshgrid(u, u)
+    if not np.array_equal(M, (U >= 0.5) & (U <= 1.5) & (V >= 0.5)
+                          & (V <= 1.5)):
+        raise AssertionError("triangle mask")
+    a = np.linspace(0, 2 * pi, 49)
+    ring = []
+    for t0, t1 in zip(a[:-1], a[1:]):
+        o0, o1 = 3 * np.array([np.cos(t0), np.sin(t0)]), \
+            3 * np.array([np.cos(t1), np.sin(t1)])
+        ring += [(o0, o1, o0 / 2), (o1, o1 / 2, o0 / 2)]
+    T, cols, rows = multiscale_tiles(6, 4, 0.0, 0, 'FILL', 'TEXT',
+                                     glyphs=np.array(ring), wings=True)
+    c = 3.0
+    rr = [np.hypot(x + s / 2 - c, y + s / 2 - c) for x, y, s, _d in T]
+    if rows != 6 or not T or min(rr) < 0.8 or max(rr) > 2.9:
+        raise AssertionError(f"font-outline fill {rows} "
+                             f"{min(rr):.2f} {max(rr):.2f}")
     # Clean Panel Edge: no wing past the panel, and only the edge
     # tiles are split by it
     for edge in (False, True):
