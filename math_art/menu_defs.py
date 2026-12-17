@@ -351,8 +351,7 @@ STYLES = Menu(
     "VIEW3D_MT_math_art_styles", "Styles", 'MOD_SOLIDIFY', [
         _e("object.leonardo_add", 'MESH_ICOSPHERE', builtin=True),
         _e("object.curvature_color_add", 'COLORSET_01_VEC', builtin=True),
-        _e("object.voronoi_openwork_add", 'MOD_REMESH',
-           "Voronoi Openwork (Experimental)", builtin=True),
+        _e("object.voronoi_openwork_add", 'MOD_REMESH', builtin=True),
         _e("object.organic_wireframe_add", 'MOD_WIREFRAME', builtin=True),
         _e("object.strahler_add", 'MOD_SIMPLIFY', builtin=True),
     ])
