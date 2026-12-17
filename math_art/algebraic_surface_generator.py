@@ -269,6 +269,64 @@ if _IN_BLENDER:
             L[bad] = pn[poly_of[bad]]
         me.normals_split_custom_set(L)
 
+    def _split_by_material(context, obj, smooth):
+        """Split a triangle mesh into one object per material in use.
+        `obj` keeps the faces of the first; each other material gets a
+        new object parented to `obj` (so a live rebuild replaces it with
+        the rest of the group), carrying its faces, that one material
+        and its corner normals.  Returns the new objects."""
+        me = obj.data
+        nf = len(me.polygons)
+        mat_i = np.empty(nf, dtype=np.int32)
+        me.polygons.foreach_get('material_index', mat_i)
+        used = np.unique(mat_i)
+        if len(used) < 2:
+            return []
+        V = np.empty(3 * len(me.vertices))
+        me.vertices.foreach_get('co', V)
+        V = V.reshape(-1, 3)
+        vi = np.empty(len(me.loops), dtype=np.int32)
+        me.loops.foreach_get('vertex_index', vi)
+        if len(vi) != 3 * nf:
+            return []                       # not all triangles
+        T = vi.reshape(-1, 3)
+        CN = None
+        if smooth and me.has_custom_normals:
+            CN = np.empty(3 * len(me.loops))
+            me.corner_normals.foreach_get('vector', CN)
+            CN = CN.reshape(-1, 3, 3)
+        mats = list(me.materials)
+
+        def build(k, name):
+            sel = mat_i == k
+            Tk = T[sel]
+            keep, Tn = np.unique(Tk, return_inverse=True)
+            ob = _new_object(context, name, V[keep], Tn.reshape(-1, 3),
+                             smooth=smooth)
+            mk = ob.data
+            if mats[k] is not None:
+                mk.materials.append(mats[k])
+            if CN is not None and len(mk.loops) == 3 * len(Tk):
+                mk.normals_split_custom_set(CN[sel].reshape(-1, 3))
+            return ob
+
+        made = []
+        for k in used[1:]:
+            name = mats[k].name if mats[k] is not None else                 "%s %d" % (obj.name, k + 1)
+            ob = build(int(k), name)
+            ob.parent = obj
+            ob.location = (0.0, 0.0, 0.0)
+            made.append(ob)
+        # the root keeps the first color: swap in a mesh of its faces
+        first = build(int(used[0]), obj.name + " tmp")
+        old = obj.data
+        name = old.name
+        obj.data = first.data
+        bpy.data.objects.remove(first)
+        bpy.data.meshes.remove(old)
+        obj.data.name = name
+        return made
+
     def _principled(name, rgb, metallic=0.0, roughness=0.5):
         mat = bpy.data.materials.new(name)
         mat.diffuse_color = (*rgb, 1.0)
@@ -580,6 +638,11 @@ if _IN_BLENDER:
             description="Color the surface by the pieces its singular "
                         "points separate it into. Needs Exact Nodes, "
                         "which is what makes the sheets part at a node")
+        separate_colors: BoolProperty(
+            name="Separate by Color", default=False,
+            description="Make each piece color its own object, parented "
+                        "to the first, so the pieces can be moved, "
+                        "hidden, edited or exported one at a time")
         real_curves: BoolProperty(
             name="Real Curves and Points", default=False,
             description="Add the parts of the surface a mesh cannot "
@@ -680,8 +743,13 @@ if _IN_BLENDER:
             sing = None
             if res is not None:
                 sing = self._decorate(context, obj, label, res, notes)
-            if self.thickness > 0:
-                mod = obj.modifiers.new("Solidify", 'SOLIDIFY')
+            parts = [obj]
+            if self.separate_colors and len(me.materials) > 1:
+                parts += _split_by_material(context, obj, self.smooth)
+                me = obj.data
+                notes.append("%d objects, one per color" % len(parts))
+            for part in parts if self.thickness > 0 else ():
+                mod = part.modifiers.new("Solidify", 'SOLIDIFY')
                 mod.thickness = self.thickness
                 mod.offset = 0.0
                 if (self.reinforce_nodes and res is not None
@@ -703,10 +771,12 @@ if _IN_BLENDER:
                 o.select_set(False)
             obj.select_set(True)
             context.view_layer.objects.active = obj
+            nverts = sum(len(o.data.vertices) for o in parts)
+            nfaces = sum(len(o.data.polygons) for o in parts)
             self.report({'WARNING'} if any(n.startswith('!') for n in notes)
                         else {'INFO'},
-                        f"{label}: {len(me.vertices)} verts, "
-                        f"{len(me.polygons)} faces"
+                        f"{label}: {nverts} verts, "
+                        f"{nfaces} faces"
                         + (f", rim {nrim} loop(s)" if self.rim else "")
                         + "".join("; " + n.lstrip('!') for n in notes))
             return {'FINISHED'}
@@ -845,6 +915,8 @@ if _IN_BLENDER:
             if self.node_markers or self.real_curves:
                 box.prop(self, 'marker_radius')
             box.prop(self, 'coloring')
+            if self.coloring != 'NONE':
+                box.prop(self, 'separate_colors')
             box.prop(self, 'real_curves')
             box.prop(self, 'check_pieces')
             if self.thickness > 0:
