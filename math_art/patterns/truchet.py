@@ -1059,92 +1059,350 @@ class Truchet:
                 out.append((fi, r0 & 1, np.array(poly)))
         return out
 
+    # -- can the field be one loop at all? ------------------------------
+    def loop_floor(self):
+        """The fewest closed loops the merge can reach, when a parity
+        argument settles it, else 1.
+
+        On a sphere -- or a panel whose border has been closed, which is
+        the same thing with the outside as one more face -- the curves
+        cut the surface into regions of two colours, and the loops are
+        one fewer than the regions.  One loop means one region of each
+        colour, both discs, so the black region's Euler characteristic
+        is 1.  That characteristic is (black corner and gap pieces) +
+        the sum over black face pieces of (1 - segments it touches), and
+        each face's term mod 2 depends only on its tile.  When every
+        face's tiles -- and both pairings of every border -- agree mod
+        2, the parity is fixed, and if it is even no tiling of this
+        patch is a single loop: at least 2.  Hexagon corner tiles on a
+        patch whose border holds an odd number of pairs are the common
+        case; any tile set with a face that breaks the tie (all tiles,
+        say) escapes it."""
+        cx = self.cx
+        k = self.k
+        if cx.boundary_edges() and not self.border:
+            return 1
+        if cx.sphere_radius is None and not cx.boundary_edges():
+            return 1                # a torus or an unknown closed surface
+        ok, colour = self.two_colouring()
+        if not ok:
+            return 1
+        atoms = set()
+        chi = 0
+        for fi, f in enumerate(cx.faces):
+            m = len(f) * k
+            for r in range(m):
+                if colour[fi] ^ (r & 1):
+                    continue
+                a, b = (r - 1) % m, r
+                if a // k == b // k and k > 1:
+                    key = ('g', frozenset((self.point_id(fi, a),
+                                           self.point_id(fi, b))))
+                else:
+                    key = ('v', f[r // k])
+                atoms.add(key)
+            terms = {self._black_term(t, m, colour[fi])
+                     for t in self.choices[len(f)]}
+            if len(terms) > 1:
+                return 1
+            chi += terms.pop()
+        for pts in self.boundary_loops():
+            if (len(pts) // 2) % 2 == 0:
+                return 1            # its two pairings differ mod 2
+            # (1 - m/2) is even: the outside adds nothing mod 2
+        chi += len(atoms)
+        return 2 if chi % 2 == 0 else 1
+
+    @staticmethod
+    def _black_term(tile, m, c0):
+        """Sum over the tile's colour-0 pieces of (1 - segments), mod 2.
+        Segment r (between points r-1 and r) has colour c0 ^ (r & 1)."""
+        partner = {}
+        for a, b in tile:
+            partner[a], partner[b] = b, a
+        seen = set()
+        tot = 0
+        for r0 in range(m):
+            if r0 in seen:
+                continue
+            size = 0
+            r = r0
+            while r not in seen:
+                seen.add(r)
+                size += 1
+                r = (partner[r] + 1) % m
+            if not (c0 ^ (r0 & 1)):
+                tot += 1 - size
+        return tot % 2
+
     # -- loop merging (one closed path) --------------------------------
-    def merge_loops(self, seed=0, max_rounds=50, kicks=400,
-                    time_limit=3.0):
-        """Greedy merging (_merge_pass), then -- if more than one loop
-        is left -- iterated local search: re-choose a few random faces
-        (which may split loops), merge greedily again, and keep the
-        result whenever it has no more loops than the best so far.
-        Returns the loop count."""
+    def merge_loops(self, seed=0, time_limit=3.0):
+        """Re-choose tiles to thread the strands onto as few closed loops
+        as possible (Reimann's single closed path).  Returns the count.
+
+        Annealing over single-tile changes.  What a change does to the
+        loop count depends only on how the face's endpoints are joined
+        outside it, so each candidate is scored exactly in time
+        proportional to the face (_LoopIndex).  Joins are always taken;
+        a change that keeps the count is taken too, which lets the field
+        drift along a plateau until a join opens up; a split is taken
+        with a chance that falls as the search cools.  Faces with many
+        tiles are offered their two-arc re-pairings, the moves that can
+        join two strands.  When the border has been closed, its two
+        pairings are a move too: they differ in the parity of the
+        region count, and on some patches only one of them admits a
+        single loop."""
+        import math
         import time
         rng = random.Random(seed * 7919 + 17)
-        best = self._merge_pass(seed, max_rounds)
-        best_tiles = list(self.tiles)
-        t_end = time.time() + time_limit
-        F = len(self.cx.faces)
-        for it in range(kicks):
-            if best <= 1 or time.time() > t_end:
+        floor = self.loop_floor()
+        ix = _LoopIndex(self)
+        best = ix.loops()
+        best_state = ix.state()
+        H = len(ix.points)
+        t0 = time.time()
+        T0, T1 = 0.6, 0.02
+        while best > floor:
+            el = time.time() - t0
+            if el > time_limit:
                 break
-            for _ in range(1 + rng.randrange(3)):
-                fi = rng.randrange(F)
-                opts = self.choices[len(self.cx.faces[fi])]
-                self.tiles[fi] = opts[rng.randrange(len(opts))]
-            n = self._merge_pass(seed + it + 1, max_rounds)
-            if n <= best:
-                best, best_tiles = n, list(self.tiles)
+            temp = T0 * (T1 / T0) ** (el / time_limit)
+            h = rng.randrange(H)
+            if len(ix.options[h]) < 2:
+                continue
+            out = ix.outside(h)
+            cur = ix.tile[h]
+            now = ix.closed_through(h, cur, out)
+            scored = [(ix.closed_through(h, t, out) - now, t)
+                      for t in ix.candidates(h, rng)]
+            if not scored:
+                continue
+            dmin = min(d for d, _t in scored)
+            if dmin < 0:
+                d = dmin
+                pick = rng.choice([t for dd, t in scored if dd == dmin])
             else:
-                self.tiles = list(best_tiles)
-        self.tiles = best_tiles
+                d, pick = rng.choice(scored)
+                if d > 0 and rng.random() >= math.exp(-d / temp):
+                    continue
+            ix.apply(h, pick)
+            n = ix.loops()
+            if n < best:
+                best, best_state = n, ix.state()
+        ix.restore(best_state)
         return best
 
-    def _merge_pass(self, seed=0, max_rounds=50):
-        """Re-choose tiles to join closed loops together (Reimann's
-        single closed path).  A switch that re-pairs just four endpoints
-        -- two curves out, two in -- joins the two strands through them
-        into one whenever they were different strands, so a union-find
-        over strands decides every switch in constant time: switch
-        wherever two different strands meet, unless both are open paths
-        (joining two paths can close a loop).  Returns the loop count."""
-        rng = random.Random(seed)
-        arc_of = {}
-        closed = []
-        for sid, (cl, steps) in enumerate(self.strands()):
-            closed.append(cl)
-            for fi, (a, b) in steps:
-                arc_of[(fi, (min(a, b), max(a, b)))] = sid
-        parent = list(range(len(closed)))
+    def _loop_score(self):
+        return self.loop_count()
+
+
+class _LoopIndex:
+    """The strands of a Truchet field, indexed for fast loop counting.
+
+    Holders are the faces, plus one per closed border component.  Every
+    connection point gets an integer id and is linked to one point per
+    holder it lies on.  A walk labels every point with its strand and its
+    position along it; from those labels, the points of one holder pair
+    up OUTSIDE it, and the closed loops through the holder for any tile
+    are the cycles of that tile joined with the outside pairing."""
+
+    def __init__(self, tr):
+        self.tr = tr
+        cx = tr.cx
+        k = tr.k
+        pid = {}
+        self.points = []            # holder -> global point ids
+        self.options = []           # holder -> admissible tiles
+        self.tile = []              # holder -> current tile
+        self.valid = []             # holder -> set of tiles, or None
+        sets = {}
+        for fi, f in enumerate(cx.faces):
+            self.points.append([pid.setdefault(tr.point_id(fi, loc),
+                                               len(pid))
+                                for loc in range(len(f) * k)])
+            opts = tr.choices[len(f)]
+            self.options.append(opts)
+            self.tile.append(tr.tiles[fi])
+            if len(opts) > 16:
+                if len(f) not in sets:
+                    sets[len(f)] = set(opts)
+                self.valid.append(sets[len(f)])
+            else:
+                self.valid.append(None)
+        F = len(cx.faces)
+        self.borders = []           # holder index of each border loop
+        if tr.border:
+            have = {}
+            for fa, la, fb, lb in tr.border:
+                a, b = pid[tr.point_id(fa, la)], pid[tr.point_id(fb, lb)]
+                have[a], have[b] = b, a
+            for pts in tr.boundary_loops():
+                g = [pid[tr.point_id(fi, lo)] for fi, lo in pts]
+                m = len(g)
+                if m < 2 or any(p not in have for p in g):
+                    continue
+                opts = []
+                for off in ((0, 1) if m % 2 == 0 else (0,)):
+                    prs = [((off + 2 * j) % m, (off + 2 * j + 1) % m)
+                           for j in range(m // 2)]
+                    opts.append(tuple(sorted((min(a, b), max(a, b))
+                                             for a, b in prs)))
+                loc = {p: i for i, p in enumerate(g)}
+                cur = tuple(sorted((min(loc[p], loc[have[p]]),
+                                    max(loc[p], loc[have[p]]))
+                                   for p in g if loc[p] < loc[have[p]]))
+                self.borders.append((len(self.points), pts))
+                self.points.append(g)
+                self.options.append(opts)
+                self.tile.append(cur)
+                self.valid.append(None)
+        self.F = F
+        P = self.P = len(pid)
+        self.sides = [[] for _ in range(P)]     # (holder, local)
+        for h, row in enumerate(self.points):
+            for loc, p in enumerate(row):
+                self.sides[p].append((h, loc))
+        self.mate = [self._mate(h) for h in range(len(self.points))]
+        self.nb = [None] * P
+        for p in range(P):
+            self._link(p)
+        self.relabel()
+
+    def _mate(self, h):
+        mt = [0] * len(self.points[h])
+        for a, b in self.tile[h]:
+            mt[a], mt[b] = b, a
+        return mt
+
+    def _link(self, p):
+        self.nb[p] = [self.points[h][self.mate[h][loc]]
+                      for h, loc in self.sides[p]]
+
+    def relabel(self):
+        P = self.P
+        self.sid = [-1] * P
+        self.pos = [0] * P
+        self.closed = []
+        for p in range(P):
+            if self.sid[p] < 0 and len(self.nb[p]) == 1:
+                self._walk(p, False)
+        for p in range(P):
+            if self.sid[p] < 0:
+                self._walk(p, True)
+
+    def _walk(self, start, closed):
+        s = len(self.closed)
+        nb, sid, pos = self.nb, self.sid, self.pos
+        prev, cur, i = -1, start, 0
+        while True:
+            sid[cur] = s
+            pos[cur] = i
+            i += 1
+            n = nb[cur]
+            if n[0] != prev:
+                nxt = n[0]
+            elif len(n) > 1:
+                nxt = n[1]          # also a two-point loop's way back
+            else:
+                nxt = -1
+            if nxt < 0 or sid[nxt] == s:
+                break
+            prev, cur = cur, nxt
+        self.closed.append(closed)
+
+    def loops(self):
+        return sum(1 for c in self.closed if c)
+
+    def outside(self, h):
+        """For each local point of holder h, its partner along the route
+        outside h, or -1 where that route runs to an open end."""
+        row = self.points[h]
+        mt = self.mate[h]
+        by = {}
+        for loc, p in enumerate(row):
+            by.setdefault(self.sid[p], []).append(loc)
+        out = [-1] * len(row)
+        for s, locs in by.items():
+            locs.sort(key=lambda lo: self.pos[row[lo]])
+            n = len(locs)
+            if self.closed[s]:
+                if n == 2:
+                    out[locs[0]], out[locs[1]] = locs[1], locs[0]
+                    continue
+                # consecutive points along the loop alternate between an
+                # arc of h and a route outside it
+                ph = 1 if mt[locs[0]] == locs[1] else 0
+                for j in range(ph, n + ph, 2):
+                    a, b = locs[j % n], locs[(j + 1) % n]
+                    out[a], out[b] = b, a
+            else:
+                for j in range(1, n - 1, 2):
+                    a, b = locs[j], locs[j + 1]
+                    out[a], out[b] = b, a
+        return out
+
+    @staticmethod
+    def closed_through(h, tile, out):
+        """Closed loops through the holder when it carries `tile`."""
+        m = len(out)
+        par = list(range(m))
 
         def find(x):
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
+            while par[x] != x:
+                par[x] = par[par[x]]
+                x = par[x]
             return x
-        for _ in range(max_rounds):
-            changed = False
-            order = list(range(len(self.cx.faces)))
-            rng.shuffle(order)
-            for fi in order:
-                cur = set(self.tiles[fi])
-                opts = self.choices[len(self.cx.faces[fi])]
-                if len(opts) > 64:          # huge faces: sample a few
-                    opts = rng.sample(opts, 64)
-                for alt in opts:
-                    out = cur - set(alt)
-                    if len(out) < 2:
-                        continue
-                    roots = [find(arc_of[(fi, pr)]) for pr in out]
-                    if len(set(roots)) != len(roots):
-                        continue          # two arcs of one strand
-                    if not _joins_all(out, set(alt) - cur,
-                                      [closed[r] for r in roots]):
-                        continue
-                    sid = roots[0]
-                    for pr in alt:
-                        arc_of[(fi, pr)] = sid
-                    for r in roots[1:]:
-                        parent[r] = sid
-                    closed[sid] = all(closed[r] for r in roots)
-                    self.tiles[fi] = alt
-                    changed = True
-                    break
-            if not changed:
-                break
-        return self._loop_score()
+        for a, b in tile:
+            par[find(a)] = find(b)
+        for a in range(m):
+            if out[a] >= 0:
+                par[find(a)] = find(out[a])
+        roots = {find(a) for a in range(m)}
+        return len(roots - {find(a) for a in range(m) if out[a] < 0})
 
-    def _loop_score(self):
-        st = self.strands()
-        return sum(1 for c, _ in st if c)
+    def candidates(self, h, rng):
+        """Tiles to try on holder h: all of them when there are few, else
+        the admissible re-pairings of two of its arcs."""
+        cur = self.tile[h]
+        valid = self.valid[h]
+        if valid is None:
+            return [t for t in self.options[h] if t != cur]
+        arcs = list(cur)
+        out = []
+        for i in range(len(arcs)):
+            for j in range(i + 1, len(arcs)):
+                (a, b), (c, d) = arcs[i], arcs[j]
+                rest = arcs[:i] + arcs[i + 1:j] + arcs[j + 1:]
+                for p, q in (((a, c), (b, d)), ((a, d), (b, c))):
+                    t = tuple(sorted(rest + [(min(p), max(p)),
+                                             (min(q), max(q))]))
+                    if t in valid:
+                        out.append(t)
+        for _ in range(4):
+            out.append(self.options[h][rng.randrange(len(self.options[h]))])
+        return [t for t in out if t != cur]
+
+    def apply(self, h, tile):
+        self.tile[h] = tile
+        self.mate[h] = self._mate(h)
+        for p in self.points[h]:
+            self._link(p)
+        self.relabel()
+
+    def state(self):
+        return list(self.tile)
+
+    def restore(self, tiles):
+        """Write a tile list back into the field (faces and border)."""
+        tr = self.tr
+        for fi in range(self.F):
+            tr.tiles[fi] = tiles[fi]
+        if self.borders:
+            tr.border = []
+            for h, pts in self.borders:
+                for a, b in tiles[h]:
+                    (fa, la), (fb, lb) = pts[a], pts[b]
+                    tr.border.append((fa, la, fb, lb))
 
 
 def _flex_angle(C, p, q, area):
@@ -1350,28 +1608,6 @@ def text_complex(text, margin=2, span=2.0):
     cx.vgrid = vgrid
     cx.letters = letters
     return cx
-
-
-def _joins_all(out, new, closed):
-    """Whether new curves, with the outside routes of the removed ones
-    (endpoints of a closed strand's curve joined, an open strand's left
-    hanging), link every endpoint into one component."""
-    ends = sorted({e for pr in out for e in pr})
-    par = {e: e for e in ends}
-
-    def find(x):
-        while par[x] != x:
-            par[x] = par[par[x]]
-            x = par[x]
-        return x
-    comps = len(ends)
-    links = [pr for pr, c in zip(out, closed) if c] + list(new)
-    for a, b in links:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            par[ra] = rb
-            comps -= 1
-    return comps == 1
 
 
 def _binned(cx):
@@ -1612,6 +1848,43 @@ def plane_complex(polys, span=2.0):
     lo, hi = V.min(axis=0), V.max(axis=0)
     V = (V - 0.5 * (lo + hi)) * (span / max(hi - lo))
     return Complex(V, F, 'PLANE')
+
+
+def main_piece(cx):
+    """(complex, dropped): the largest set of faces joined edge to edge,
+    and how many faces were left out.  A tiling clipped to a panel can
+    leave a tile or two touching the rest only at a corner; no strand
+    crosses a corner, so each such island holds a loop of its own and a
+    single closed path is out of reach until it goes."""
+    F = len(cx.faces)
+    comp = [-1] * F
+    sizes = []
+    for s in range(F):
+        if comp[s] >= 0:
+            continue
+        c = len(sizes)
+        comp[s] = c
+        stack, n = [s], 0
+        while stack:
+            fi = stack.pop()
+            n += 1
+            for g in cx.face_neighbours(fi):
+                if comp[g] < 0:
+                    comp[g] = c
+                    stack.append(g)
+        sizes.append(n)
+    if len(sizes) <= 1:
+        return cx, 0
+    big = max(range(len(sizes)), key=sizes.__getitem__)
+    keep = [fi for fi in range(F) if comp[fi] == big]
+    used = sorted({v for fi in keep for v in cx.faces[fi]})
+    re = {v: i for i, v in enumerate(used)}
+    out = Complex(cx.V[used], [[re[v] for v in cx.faces[fi]] for fi in keep],
+                  [cx.kind[fi] for fi in keep],
+                  None if cx.addr is None else [cx.addr[fi] for fi in keep],
+                  project=cx.project)
+    out.sphere_radius = cx.sphere_radius
+    return out, F - len(keep)
 
 
 def mean_edge(cx):
@@ -1902,12 +2175,67 @@ def _selftest():
                                  f"after closing the border")
         for _c, steps in st:
             T.polyline(steps, samples=5)
-    # hexagon corner tiles swap all three arcs at once
-    if not _joins_all([(0, 1), (2, 3), (4, 5)], [(1, 2), (3, 4), (5, 0)],
-                      [True, True, True]):
-        raise AssertionError("three loops through a hexagon should join")
-    if _joins_all([(0, 1), (2, 3)], [(1, 2), (3, 0)], [False, False]):
-        raise AssertionError("two open paths must not be joined")
+    # the merge's scoring: the loop change it predicts for a tile is the
+    # change a full recount sees, on faces and on the closed border
+    import importlib
+    try:
+        tg = importlib.import_module(__package__.rsplit('.', 1)[0]
+                                     + '.tiling_generator')
+    except (ImportError, AttributeError, TypeError, ValueError):
+        tg = importlib.import_module('tiling_generator')
+    rng = random.Random(5)
+    for name, k, ts in (('RHOMBITRIHEX', 2, 'ALL'), ('HEX', 1, 'CORNERS'),
+                        ('TRUNCSQ', 1, 'CORNERS')):
+        T = Truchet(plane_complex(tg.substrate_faces(name, 3, 3)), k, ts)
+        T.assemble('RANDOM', seed=3, close=True)
+        ix = _LoopIndex(T)
+        for _ in range(60):
+            h = rng.randrange(len(ix.points))
+            cand = ix.candidates(h, rng)
+            if not cand:
+                continue
+            t = rng.choice(cand)
+            out = ix.outside(h)
+            d = (ix.closed_through(h, t, out)
+                 - ix.closed_through(h, ix.tile[h], out))
+            n0 = ix.loops()
+            ix.apply(h, t)
+            ix.restore(ix.state())
+            if ix.loops() - n0 != d or T.loop_count() != ix.loops():
+                raise AssertionError(f"{name}: predicted {d}, got "
+                                     f"{ix.loops() - n0}")
+    # one closed path where the old single-switch merge stalled (~60
+    # loops on the rhombitrihexagonal, ~90 on the truncated hexagonal)
+    for name, k, ts in (('RHOMBITRIHEX', 2, 'ALL'), ('TRUNCHEX', 2, 'ALL'),
+                        ('TRUNCTRIHEX', 1, 'ALL'), ('SNUBSQ', 2, 'ALL')):
+        cx, _d = main_piece(plane_complex(tg.substrate_faces(name, 5, 5)))
+        T = Truchet(cx, k, ts)
+        T.assemble('ONE_LOOP', seed=1, close=True)
+        if T.loop_count() != 1:
+            raise AssertionError(f"{name}: {T.loop_count()} loops")
+    # parity: hexagon corner tiles on a border of an odd number of pairs
+    # can never be one loop, and the merge stops at the 2 it proves
+    cx = plane_complex(tg.substrate_faces('HEX', 10, 10))
+    T = Truchet(cx, 1, 'CORNERS')
+    T.close_border()
+    if len(T.boundary_loops()[0]) // 2 % 2 != 1 or T.loop_floor() != 2:
+        raise AssertionError("hex corner tiles: parity floor not found")
+    T.assemble('ONE_LOOP', seed=0, close=True)
+    if T.loop_count() != 2:
+        raise AssertionError(f"hex corners: {T.loop_count()} loops")
+    T = Truchet(cx, 1, 'ALL')
+    T.close_border()
+    if T.loop_floor() != 1:
+        raise AssertionError("all tiles on hexagons break the parity")
+    # an island touching the panel only at a corner is left out
+    cx = plane_complex(tg.substrate_faces('DELTOIDAL', 10, 10))
+    cx2, dropped = main_piece(cx)
+    if dropped != 1 or len(cx2.faces) != len(cx.faces) - 1:
+        raise AssertionError(f"deltoidal islands: {dropped}")
+    T = Truchet(cx2, 1, 'CORNERS')
+    T.assemble('ONE_LOOP', seed=0, close=True)
+    if T.loop_count() != 1:
+        raise AssertionError(f"deltoidal: {T.loop_count()} loops")
     # Bosch and Colley: flexed tiles hit the brightness exactly
     T = Truchet(square_grid(6, 6), 1, 'CORNERS')
     T.assemble('IMAGE', image=lambda u, v: u * v)

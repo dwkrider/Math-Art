@@ -65,7 +65,7 @@ try:
     from .patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                    conformal_ratio, cube_sphere, homology,
                                    mean_edge, plane_complex, torus_complex,
-                                   Complex, text_complex)
+                                   Complex, text_complex, main_piece)
     from .patterns import truchet_multiscale as msc
     from .patterns.ribbon import miter_ribbon, band_ribbon_faces
     from .tiling_generator import TILING_ITEMS, substrate_faces
@@ -73,7 +73,7 @@ except ImportError:                       # flat import outside the package
     from patterns.truchet import (TILESET_ITEMS, KAPPA, Truchet,
                                   conformal_ratio, cube_sphere, homology,
                                   mean_edge, plane_complex, torus_complex,
-                                  Complex, text_complex)
+                                  Complex, text_complex, main_piece)
     from patterns import truchet_multiscale as msc
     from patterns.ribbon import miter_ribbon, band_ribbon_faces
     from tiling_generator import TILING_ITEMS, substrate_faces
@@ -196,6 +196,20 @@ def build_complex(surface, tiling, size, torus_cells, tube_ratio,
     if surface == 'SPHERE':
         return cube_sphere(sphere_grid, 1.0, spherify)
     raise ValueError(surface)
+
+
+def one_loop_note(tr, loops):
+    """Why a One Closed Path field kept more than one loop."""
+    if tr.loop_floor() >= loops:
+        return (f"{loops} loops is the fewest possible here: every tile "
+                f"choice leaves the colored regions the same parity, so "
+                f"one loop cannot be reached (the All tile set, or a "
+                f"different size, changes that)")
+    if tr.k > 1 and tr.tileset in ('CORNERS', 'NO_RETURN'):
+        return (f"with {tr.k} points per edge these tiles run the strands "
+                f"in parallel pairs that only some faces can join; the All "
+                f"tile set threads a single loop")
+    return "the search stopped short of one loop; another seed may reach it"
 
 
 def even_points(cx, k):
@@ -648,6 +662,13 @@ if _IN_BLENDER:
                     surface = 'PLANE'
                 else:
                     cx = self._complex(context)
+                    if self.assembly == 'ONE_LOOP' and surface == 'PLANE':
+                        cx, dropped = main_piece(cx)
+                        if dropped:
+                            notes.append(
+                                f"{dropped} tile(s) touching the panel only "
+                                f"at a corner left out, since no path can "
+                                f"reach them")
                 pic = self._picture() if self.assembly == 'IMAGE' else None
                 k = even_points(cx, self.points)
                 tileset = self.tile_set
@@ -744,8 +765,7 @@ if _IN_BLENDER:
                              "stay open; turn on Close at Border to join "
                              "them")
             elif self.assembly == 'ONE_LOOP' and loops > 1:
-                notes.append("no single tile change joins the remaining "
-                             "loops; another seed or tile set may")
+                notes.append(one_loop_note(tr, loops))
             if notes:
                 msg += "; " + "; ".join(notes)
             self.report({'INFO'}, msg)
