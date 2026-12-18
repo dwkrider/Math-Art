@@ -336,6 +336,7 @@ ODDS = Menu(
         _e("mesh.gem_cabochon_add", 'MESH_CAPSULE', "Cabochon Gemstone"),
         _e("mesh.koman_add", 'MOD_SCREW', "Koman Developable"),
         _e("mesh.platonic_twist_add", 'MOD_SCREW'),
+        _e("mesh.tensegrity_add", 'MOD_WIREFRAME'),
         _e("mesh.twisted_torus_add", 'MESH_TORUS'),
         _e("mesh.stereographic_add", 'LIGHT_POINT'),
         _e("mesh.belt_trick_add", 'FORCE_VORTEX'),

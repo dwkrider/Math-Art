@@ -154,6 +154,7 @@ _MODULE_NAMES = [
     'monohedral_generator',
     'isohedral_generator',
     'parquet_generator',
+    'tensegrity_generator',
     'aperiodic_generator',
     'reptile_generator',
     'voderberg_generator',

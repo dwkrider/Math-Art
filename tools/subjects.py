@@ -27,6 +27,7 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 PARAMS = {
     # fewer, larger regions so the crosses read at icon size
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
+    "mesh.tensegrity_add": dict(family='POLYHEDRON', polyhedron='D'),
     "mesh.parquet_deformation_add": dict(tiling='P4', evolution='FRACTAL',
                                          nx=10, ny=5),
     # the two-colour field under its strands reads better than bare tubes
@@ -667,6 +668,7 @@ VARIANT_SELECTOR = {
     "mesh.tangle_add": "kind",
     "mesh.poly_weave_add": "kind",
     "mesh.rotegrity_add": "kind",
+    "mesh.tensegrity_add": "family",
     "mesh.woven_polyhedron_add": "solid",
     "mesh.woven_double_shell_add": "solid",
     "mesh.turks_head_add": "surface",
