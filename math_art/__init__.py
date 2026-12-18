@@ -370,7 +370,23 @@ def _menu_func(self, context):
 _ACTIVE = []
 
 
+def _enable_disk_cache():
+    """Keep built geometry between sessions, in the extension's own
+    user folder.  Never fatal: without it the cache is memory-only."""
+    try:
+        import os
+        from . import geom_cache
+        root = bpy.utils.extension_path_user(__package__,
+                                             path="geom_cache",
+                                             create=True)
+        geom_cache.configure_persistent(
+            root, os.path.dirname(os.path.abspath(__file__)))
+    except Exception as e:
+        print(f"Math Art: geometry disk cache unavailable: {e}")
+
+
 def register():
+    _enable_disk_cache()
     _ACTIVE.clear()
     for m in _MODULES:
         try:

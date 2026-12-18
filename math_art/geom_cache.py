@@ -58,6 +58,10 @@ import numpy as np
 # that what you are working on stays in hand while a slider is dragged.
 _MAX_BYTES = 350_000_000
 
+# The writable disk store's budget.  Past it the least recently used
+# entries are deleted, so the cache cannot quietly fill a drive.
+_MAX_DISK_BYTES = 2_000_000_000
+
 _cache = {}          # key -> payload
 _order = []          # keys, oldest first
 _bytes = 0
@@ -272,10 +276,82 @@ def _disk_load(key):
             continue
         try:
             with np.load(path, allow_pickle=False) as z:
-                return _unpack(z)
+                item = _unpack(z)
         except Exception:
             continue                    # unreadable or stale: rebuild
+        if _store and path.startswith(_store):
+            try:
+                os.utime(path)          # recently used: prune it last
+            except OSError:
+                pass
+        return item
     return None
+
+
+def _prune_store():
+    """Delete least recently used entries until the store fits."""
+    if not _store:
+        return
+    try:
+        rows = []
+        for name in os.listdir(_store):
+            if name.endswith('.npz'):
+                st = os.stat(os.path.join(_store, name))
+                rows.append((st.st_mtime, st.st_size, name))
+    except OSError:
+        return
+    total = sum(r[1] for r in rows)
+    if total <= _MAX_DISK_BYTES:
+        return
+    for _t, size, name in sorted(rows):
+        if total <= 0.9 * _MAX_DISK_BYTES:
+            break
+        try:
+            os.remove(os.path.join(_store, name))
+            total -= size
+        except OSError:
+            pass
+
+
+def code_fingerprint(package_dir):
+    """Digest of a package's source files (path, size, mtime).
+
+    A disk entry is only valid for the code that made it.  Builders bump
+    `version` when they change, but nothing forces them to, so a store
+    that outlived a code change could serve old geometry indefinitely.
+    Scoping the store to this digest means any reinstall or edit starts
+    a fresh store, at the price of rebuilding once."""
+    h = hashlib.sha1()
+    for root, dirs, files in os.walk(package_dir):
+        dirs[:] = sorted(d for d in dirs if d != '__pycache__')
+        for f in sorted(files):
+            if f.endswith('.py'):
+                p = os.path.join(root, f)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                h.update(('%s|%d|%d;' % (os.path.relpath(p, package_dir),
+                                         st.st_size, st.st_mtime_ns))
+                         .encode('utf-8'))
+    return h.hexdigest()[:16]
+
+
+def configure_persistent(root, package_dir, bundled=None):
+    """Turn on the disk store under `root`, scoped to the current code.
+
+    The store is `root/<code fingerprint>`; stores left by earlier
+    installs are deleted, since nothing can use them."""
+    fp = code_fingerprint(package_dir)
+    store = os.path.join(root, fp)
+    try:
+        for name in os.listdir(root):
+            if name != fp and os.path.isdir(os.path.join(root, name)):
+                import shutil
+                shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+    except OSError:
+        pass
+    return configure(store=store, bundled=bundled, enable=True)
 
 
 def _disk_save(key, item):
@@ -289,14 +365,18 @@ def _disk_save(key, item):
         # produced '<key>.npz.tmp.npz' and the rename below then had
         # nothing to rename -- an entry that saved, listed, and could
         # never be read back.  A handle is written verbatim.
+        packed = _pack(item)            # TypeError: memory-only result
         with open(tmp, 'wb') as fh:
-            np.savez_compressed(fh, **_pack(item))
+            np.savez(fh, **packed)      # uncompressed: saving is on the
+                                        # operator's clock, disk is not
         os.replace(tmp, path)           # atomic: no half-written entry
     except Exception:
         try:
             os.remove(tmp)
         except OSError:
             pass
+        return
+    _prune_store()
 
 
 def _pack(item):
@@ -305,24 +385,43 @@ def _pack(item):
     Faces are the awkward part: a mesh may carry triangles and quads
     together, which is ragged.  They are stored flat with an offset
     array, which round-trips any mix without pickling anything.
+
+    A part comes back as the type it went in as: an ndarray as an
+    ndarray, a list of integer rows as a list of int tuples, a list or
+    tuple of numbers as a list or tuple, a number or string as itself.
+    Anything else -- None, dicts, object arrays, rows of floats --
+    raises TypeError, and the caller keeps that result in memory only
+    rather than hand back something subtly different from disk.
     """
     out = {'n': np.array([len(item)], dtype=np.int64)}
     for i, part in enumerate(item):
         if isinstance(part, np.ndarray):
-            out['t%d' % i] = np.array([0], dtype=np.int64)
-            out['a%d' % i] = part
+            if part.dtype == object:
+                raise TypeError('object array')
+            tag, arr = 0, part
         elif isinstance(part, (list, tuple)) and len(part) \
                 and isinstance(part[0], (list, tuple, np.ndarray)):
             flat, offs = [], [0]
             for row in part:
-                flat.extend(int(x) for x in row)
+                for x in row:
+                    if not isinstance(x, (int, np.integer)) \
+                            or isinstance(x, bool):
+                        raise TypeError('rows of non-integers')
+                    flat.append(int(x))
                 offs.append(len(flat))
-            out['t%d' % i] = np.array([1], dtype=np.int64)
-            out['a%d' % i] = np.array(flat, dtype=np.int64)
+            tag, arr = 1, np.array(flat, dtype=np.int64)
             out['o%d' % i] = np.array(offs, dtype=np.int64)
+        elif isinstance(part, (list, tuple)):
+            arr = np.asarray(part)
+            if arr.dtype == object or arr.ndim != 1:
+                raise TypeError('mixed sequence')
+            tag = 4 if isinstance(part, list) else 5
+        elif isinstance(part, (bool, int, float, str, np.generic)):
+            tag, arr = 3, np.asarray(part)
         else:
-            out['t%d' % i] = np.array([2], dtype=np.int64)
-            out['a%d' % i] = np.asarray(part)
+            raise TypeError(type(part).__name__)
+        out['t%d' % i] = np.array([tag], dtype=np.int64)
+        out['a%d' % i] = arr
     return out
 
 
@@ -336,6 +435,12 @@ def _unpack(z):
             offs = z['o%d' % i]
             parts.append([tuple(int(x) for x in a[offs[k]:offs[k + 1]])
                           for k in range(len(offs) - 1)])
+        elif kind == 3:
+            parts.append(a.item())
+        elif kind == 4:
+            parts.append(a.tolist())
+        elif kind == 5:
+            parts.append(tuple(a.tolist()))
         else:
             parts.append(a)
     return tuple(parts)
@@ -457,6 +562,56 @@ def _selftest():
         print("geom_cache: entry filed as %s, %d file(s) in the store %s"
               % (want[:12] + '...npz', len(files),
                  'OK' if good else 'FAIL'))
+
+        # a disk hit has the same TYPES as the build, not just values
+        @memoise(version=1)
+        def build6(kind):
+            calls['n'] += 1
+            return (np.eye(3), [], [0.5, 1.5], (1, 2), 7, 2.5, 'tag',
+                    [(0, 1, 2)])
+        first = build6('T')
+        clear()
+        again = build6('T')
+        good = (calls['n'] == 2
+                and [type(p) for p in first] == [type(p) for p in again]
+                and all(np.array_equal(a, b) if isinstance(a, np.ndarray)
+                        else a == b for a, b in zip(first, again)))
+        ok &= good
+        print("geom_cache: disk hit keeps each part's type %s"
+              % ('OK' if good else 'FAIL %r' % (again,)))
+
+        # what cannot round-trip faithfully is not written at all
+        before = len(os.listdir(tmp))
+
+        @memoise(version=1)
+        def build7(kind):
+            return np.zeros(3), None, [(0.5, 1.5)]
+        build7('N')
+        good = len(os.listdir(tmp)) == before
+        ok &= good
+        print("geom_cache: None / float rows stay memory-only %s"
+              % ('OK' if good else 'FAIL'))
+
+        # the store prunes least recently used entries past its budget
+        global _MAX_DISK_BYTES
+        keep_disk = _MAX_DISK_BYTES
+        try:
+            _MAX_DISK_BYTES = 6000
+
+            @memoise(version=1)
+            def build8(i):
+                return (np.full(300, float(i)),)
+            for i in range(12):
+                build8(i)
+            size = sum(os.path.getsize(os.path.join(tmp, f))
+                       for f in os.listdir(tmp) if f.endswith('.npz'))
+            good = size <= 6000 and os.path.exists(
+                os.path.join(tmp, build8.cache_key(11) + '.npz'))
+        finally:
+            _MAX_DISK_BYTES = keep_disk
+        ok &= good
+        print("geom_cache: store pruned to budget, newest kept (%d B) %s"
+              % (size, 'OK' if good else 'FAIL'))
     finally:
         configure(enable=False)
         clear()

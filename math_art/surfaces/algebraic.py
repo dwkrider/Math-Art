@@ -10,9 +10,18 @@
 # each famous for the singularities it achieves.  Contoured by marching
 # tetrahedra, which cannot produce the ambiguous cases marching cubes
 # can -- via `surfaces.adaptive_iso`, which concentrates the samples
-# near the level set and pins every vertex onto F = 0 by bisection
-# (see that module's header for why a uniform grid with linear
-# interpolation was not good enough for these surfaces' nodes).
+# near the level set and pins every vertex onto F = 0 by a bracketed
+# root solve (see that module's header for why a uniform grid with
+# linear interpolation was not good enough for these surfaces' nodes).
+#
+# Ball-clipped presets are cut exactly at the sphere, with the rim
+# vertices on both F = 0 and |x| = r. `build_algebraic_analysed` adds
+# results from `surfaces.singular_points`: the real singular points,
+# found by homotopy continuation on grad F = 0 and sorted by their
+# Hessian. The nodes are rebuilt as exact cone apices, and the real
+# pieces between the nodes are labelled and grouped into look-alike
+# classes. Real curves too thin to mesh are returned as well. The
+# Fritz John witness check confirms that no real piece was missed.
 #
 # References:
 # - A. Cayley, "A Memoir on Cubic Surfaces", Phil. Trans. 159, 1869.
@@ -46,7 +55,9 @@
 #   surface" -- the ruled half-twist cubic and A. Gray's sextic
 #   (Modern Differential Geometry of Curves and Surfaces, 1997).
 
+import hashlib
 import math
+import os
 import numpy as np
 
 try:
@@ -670,6 +681,12 @@ def _f_endrass(x, y, z, mu):
 def _f_barth_decic(x, y, z, mu):
     # Chart w = 1.  Phi is the golden ratio; 45 of the 345 nodes lie at
     # infinity, so only 300 are visible here.
+    #
+    # The second term is (3 + 5 phi)(q - w^2)^2 (q - (2 - phi) w^2)^2 w^2:
+    # the WHOLE second bracket is squared.  An earlier transcription
+    # squared (2 - phi) instead, which keeps every symmetry (so the
+    # symmetry gate passed) but leaves a surface with only 90 real
+    # nodes.  The self-test now counts the 300 by homotopy continuation.
     p = _PHI
     p4 = p ** 4
     x2, y2, z2 = x * x, y * y, z * z
@@ -678,7 +695,7 @@ def _f_barth_decic(x, y, z, mu):
             * (x2 * x2 + y2 * y2 + z2 * z2
                - 2.0 * x2 * y2 - 2.0 * x2 * z2 - 2.0 * y2 * z2)
             + (3.0 + 5.0 * p) * (q - 1.0) ** 2
-            * (q - (2.0 - p) ** 2))
+            * (q - (2.0 - p)) ** 2)
 
 
 def _f_septic_triple(x, y, z, mu, ratio=2.0):
@@ -757,7 +774,7 @@ def _f_sarti(x, y, z, mu):
 _RECORD = (
     ('LABS', "Labs Septic (99 nodes)", 'BALL', 2.6, _f_labs),
     ('ENDRASS', "Endrass Octic (168 nodes)", 'BALL', 2.6, _f_endrass),
-    ('BARTH_DECIC', "Barth Decic (345 nodes)", 'BALL', 2.6,
+    ('BARTH_DECIC', "Barth Decic (345 nodes)", 'BALL', 2.0,
      _f_barth_decic),
     ('SEPTIC_TRIPLE', "Septic with 16 Triple Points", 'BALL', 4.0,
      _f_septic_triple),
@@ -1801,8 +1818,9 @@ def _vstr_lambda(d):
 def _vstr_R(d, x, y):
     v = 1.0
     if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
-        v = np.ones_like(np.asarray(x, dtype=float)
-                         + np.asarray(y, dtype=float))
+        # follow the inputs' dtype: complex points must stay complex
+        # (the singular-point solver probes the field off the reals)
+        v = np.ones_like(np.asarray(x) * 1.0 + np.asarray(y) * 1.0)
     for j in range(int(d)):
         a = 2.0 * math.pi * j / d
         v = v * (math.cos(a) * x + math.sin(a) * y - 1.0)
@@ -1811,7 +1829,7 @@ def _vstr_R(d, x, y):
 
 def _vstr_That(d, z):
     """Chebyshev T_d normalised to critical values {0, 1}."""
-    z = np.asarray(z, dtype=float)
+    z = np.asarray(z) * 1.0        # float, or complex if z is
     t0, t1 = np.ones_like(z), z
     for _ in range(int(d) - 1):
         t0, t1 = t1, 2.0 * z * t1 - t0
@@ -1953,16 +1971,19 @@ _SYM_NODES = (
 
 
 def _f_symmetroid(x, y, z, mu):
-    xs = np.asarray(x, dtype=float)
-    M = np.zeros(xs.shape + (4, 4)) if xs.shape else np.zeros((4, 4))
+    # dtype follows the inputs: complex points must stay complex (the
+    # singular-point solver probes the field off the reals)
+    dt = np.result_type(np.asarray(x), np.asarray(y), np.asarray(z), float)
+    xs = np.asarray(x, dtype=dt)
     A0, A1, A2, A3 = (np.asarray(A, dtype=float) for A in _SYM_MS)
     if xs.shape:
-        M = (np.multiply.outer(np.asarray(x, float), A0)
-             + np.multiply.outer(np.asarray(y, float), A1)
-             + np.multiply.outer(np.asarray(z, float), A2)
+        M = (np.multiply.outer(np.asarray(x, dt), A0)
+             + np.multiply.outer(np.asarray(y, dt), A1)
+             + np.multiply.outer(np.asarray(z, dt), A2)
              + np.multiply.outer(np.ones_like(xs), A3))
         return np.linalg.det(M)
-    return float(np.linalg.det(x * A0 + y * A1 + z * A2 + A3))
+    d = np.linalg.det(x * A0 + y * A1 + z * A2 + A3)
+    return complex(d) if np.iscomplexobj(d) else float(d)
 
 
 _MATHWORLD = (
@@ -2292,57 +2313,678 @@ def _adaptive():
     return adaptive_iso
 
 
-@_geom_cache.memoise(version=2)
+def _singular():
+    """The sibling singular-point engine (same import shape as above)."""
+    try:
+        from . import singular_points
+    except ImportError:                  # flat import outside the package
+        import singular_points
+    return singular_points
+
+
+def _curves():
+    """The sibling singular-curve tracer."""
+    try:
+        from . import singular_curves
+    except ImportError:                  # flat import outside the package
+        import singular_curves
+    return singular_curves
+
+
+def _field_of(kind, mu=1.3, fold=3, **params):
+    """The preset's implicit function as a closure f(X, Y, Z)."""
+    fn = PRESETS[kind][1]
+    if kind == 'MONKEY':
+        n = max(2, int(round(params.get('fold', fold))))
+        return lambda X, Y, Z: fn(X, Y, Z, mu, n)
+    if params:
+        return lambda X, Y, Z: fn(X, Y, Z, mu, **params)
+    return lambda X, Y, Z: fn(X, Y, Z, mu)
+
+
+def _clip_of(kind, clip=0.0, **params):
+    """(shape, radius) of the region a preset is shown in.  A row that
+    declares a `size` measures its clip radius in units of it, so the
+    window follows the surface instead of cropping it."""
+    _label, _fn, shape, clip_default = PRESETS[kind]
+    r = clip if clip > 0.0 else clip_default
+    return shape, r * float(params.get('size', 1.0))
+
+
+# Thin-layer remesh factor for the extractor (adaptive_iso.contour's
+# `thin`).  Two sheets closer together than a fine cell -- as around the
+# flat nodes of van Straten's octics, where the gap stays under a third
+# of a cell for half a unit around each node -- give no sign change to
+# sample, so without it whole patches between the nodes go missing.
+# 4 resolves gaps down to a quarter of a fine cell; 8 halves that again
+# at about three times the triangles in the remeshed patches.
+THIN_REMESH = 4
+
+
+@_geom_cache.memoise(version=6)
+def _raw_algebraic(kind, res, mu, clip, fold, refine, thin_layers=False,
+                   **params):
+    """The clipped level set in the preset's own coordinates.
+    `thin_layers` runs the extractor's thin-layer pass (THIN_REMESH);
+    off, meshing is faster but misses sheets closer than a cell."""
+    shape, r = _clip_of(kind, clip, **params)
+    field = _field_of(kind, mu, fold, **params)
+    verts, tris = _adaptive().contour(
+        field, (-r, -r, -r), (r, r, r), (res, res, res),
+        depth=max(0, int(refine)),
+        thin=THIN_REMESH if thin_layers else 0)
+    if shape == 'BALL' and len(tris):
+        verts, tris = _singular().clip_to_ball(verts, tris, r, field)
+    return verts, tris
+
+
+def _fit_cube(verts):
+    """Centre on the origin and fit within a 2 m cube: (verts, centre,
+    factor), so other geometry can be carried along the same way."""
+    if not len(verts):
+        return verts, np.zeros(3), 1.0
+    lo, hi = verts.min(axis=0), verts.max(axis=0)
+    ext = float((hi - lo).max())
+    f = 2.0 / ext if ext > 1e-9 else 1.0
+    c = 0.5 * (lo + hi)
+    return (verts - c) * f, c, f
+
+
 def build_algebraic(kind, res, mu=1.3, clip=0.0, scale=1.0, fold=3,
-                    refine=1, **params):
+                    refine=1, thin_layers=False, with_normals=False,
+                    **params):
     """Mesh the zero level set of a preset. Returns (verts, tris).
 
     `res` is the BASE sample grid, deciding what gets FOUND; `refine`
     doublings of the cells near the level set (adaptive_iso.contour)
     then decide how finely it is meshed, at a cost proportional to
     surface area rather than volume, and every vertex is pinned onto
-    F = 0 by bisection along its lattice edge.  `refine=0` still
-    differs from the pre-adaptive extractor in that one way -- exact
+    F = 0 by a bracketed root solve along its lattice edge.  `refine=0`
+    still differs from the pre-adaptive extractor in that one way -- exact
     vertices instead of linear interpolation.
 
     The extractor simply leaves the level set open where it crosses
     the sample box, which for the BOX presets is exactly the wanted
-    clip. BALL presets sample the bounding cube of the ball and then
-    cull triangles whose centroid falls outside it -- an open, even
-    rim (masking outside samples to a large positive value instead
-    stitches jagged stair-step caps onto the boundary). `fold` is the
-    monkey-saddle fold count n (MONKEY preset only)."""
-    label, fn, shape, clip_default = PRESETS[kind]
-    r = clip if clip > 0.0 else clip_default
-    # A row that declares a `size` measures its clip radius in units of
-    # it, so the window follows the surface instead of cropping it.
-    r = r * float(params.get('size', 1.0))
-    if kind == 'MONKEY':
-        n = max(2, int(round(params.get('fold', fold))))
-        field = lambda X, Y, Z: fn(X, Y, Z, mu, n)
-    elif params:
-        field = lambda X, Y, Z: fn(X, Y, Z, mu, **params)
-    else:
-        field = lambda X, Y, Z: fn(X, Y, Z, mu)
-    verts, tris = _adaptive().contour(
-        field, (-r, -r, -r), (r, r, r), (res, res, res),
-        depth=max(0, int(refine)))
-    if shape == 'BALL' and len(tris):
-        cen = verts[tris].mean(axis=1)
-        keep = np.einsum('ij,ij->i', cen, cen) <= r * r
-        tris = tris[keep]
-        used = np.unique(tris)               # drop orphaned verts
-        remap = np.full(len(verts), -1, dtype=np.int64)
-        remap[used] = np.arange(len(used))
-        verts = verts[used]
-        tris = remap[tris]
-    # center on the origin and fit within a 2 m cube, then apply scale
-    if len(verts):
-        lo, hi = verts.min(axis=0), verts.max(axis=0)
-        ext = float((hi - lo).max())
-        verts = (verts - 0.5 * (lo + hi)) * (2.0 / ext if ext > 1e-9
-                                             else 1.0)
+    clip. BALL presets sample the bounding cube of the ball and are then
+    cut EXACTLY at the sphere: triangles crossing it are split and every
+    rim vertex is solved onto F = 0 and |x| = r together, so the rim is
+    the true intersection curve, as in Bertini_real's sphere curve
+    (an earlier centroid cull left a sawtooth of whole triangles).
+    `fold` is the monkey-saddle fold count n (MONKEY preset only).
+    `thin_layers` also meshes sheets closer together than a cell (see
+    adaptive_iso's thin pass), at some cost in speed.  With
+    `with_normals` a third array is returned: `surface_normals`."""
+    verts, tris = _raw_algebraic(kind, res, mu, clip, fold, refine,
+                                 bool(thin_layers), **params)
+    N = (surface_normals(_field_of(kind, mu, fold, **params), verts)
+         if with_normals else None)
+    verts, _c, _f = _fit_cube(verts)
+    if with_normals:
+        return verts * scale, tris, N
     return verts * scale, tris
+
+
+def surface_normals(field, V):
+    """Unit normals of the level set at mesh vertices V (preset frame):
+    the direction of grad F, which the extractor's triangle winding
+    follows, so they agree with the faces.  Exact rather than averaged
+    from the triangles: at a node every face meeting the apex averages
+    two nappes of a cone into nonsense that smears across the fan, and
+    near a node the triangles are slivers whose normals scatter.  A
+    vertex where the gradient vanishes (a node's apex, where there is
+    no one normal) gets the zero vector, meaning "use the face's".
+    Uniform scaling and translation (the fit to the 2 m cube) leave the
+    directions unchanged."""
+    V = np.asarray(V, float).reshape(-1, 3)
+    if not len(V):
+        return np.zeros((0, 3))
+    h = 1e-6 * max(1.0, float(np.abs(V).max()))
+    E = np.eye(3)
+    G = np.empty_like(V)
+    with np.errstate(all='ignore'):
+        for a in range(3):
+            fp = np.asarray(field(*(V + h * E[a]).T), float)
+            fm = np.asarray(field(*(V - h * E[a]).T), float)
+            G[:, a] = (fp - fm) / (2.0 * h)
+        n = np.linalg.norm(G, axis=1)
+        ok = np.isfinite(n) & (n > 0.0)
+        if ok.any():
+            ok &= n > 1e-9 * float(np.median(n[ok]))
+        N = np.zeros_like(V)
+        N[ok] = G[ok] / n[ok, None]
+    return N
+
+
+# Singular-point type codes, as stored by `singular_analysis`.
+SINGULAR_TYPES = ('node', 'isolated', 'cusp', 'degenerate')
+
+# Path budget for the singular-point solve: degree <= 11.  The decic
+# (729 paths) takes a few seconds; degree 12 would take most of a minute.
+ANALYSIS_MAX_PATHS = 1000
+
+
+# ----------------------------------------------------------------------
+# Baked analyses.  The solve depends only on the preset's equation and
+# clip region, not on the mesh, so the results for every preset at its
+# operator defaults are computed once by tools/bake_singular_points.py
+# and shipped in data/singular_points.npz.  They are looked up by a
+# FINGERPRINT of the field -- its values at fixed sample points, plus
+# the clip region -- not by the arguments.  That has two effects:
+#   * a float the operator rounded to 32 bits still finds its entry,
+#     because the bake used the same rounded value;
+#   * an edited equation no longer matches, so it is solved live, and
+#     the self-test names the stale preset instead of serving old nodes.
+# The table is also stamped with a fingerprint of the SOLVER's source.
+# A changed solver does not stop entries matching -- they are still
+# served -- but the self-test reports every entry stale until the
+# table is re-baked, so a solver fix cannot ship with old answers.
+# ----------------------------------------------------------------------
+
+_BAKED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'data', 'singular_points.npz')
+_baked = None
+_baked_solver = ''
+
+
+def solver_fingerprint():
+    """Digest of the code that produces an analysis: singular_points.py,
+    singular_curves.py and the _solve_singular / _solve_curves drivers
+    (line endings normalised, so a checkout's CRLF conversion does not
+    count as a change)."""
+    import inspect
+    src = b''
+    for mod in (_singular(), _curves()):
+        with open(mod.__file__, 'rb') as fh:
+            src += fh.read()
+    src += inspect.getsource(_solve_singular).encode('utf-8')
+    src += inspect.getsource(_solve_curves).encode('utf-8')
+    return hashlib.sha1(src.replace(b'\r\n', b'\n')).hexdigest()[:20]
+
+
+def field_fingerprint(kind, mu=1.3, fold=3, **params):
+    """A short stable digest of a preset's field and clip region."""
+    field = _field_of(kind, mu, fold, **params)
+    shape, r = _clip_of(kind, 0.0, **params)
+    S = np.random.default_rng(20261212).uniform(-1.0, 1.0, (24, 3))
+    S = S * (r if np.isfinite(r) else 1.0)
+    with np.errstate(all='ignore'):
+        v = np.asarray(field(S[:, 0], S[:, 1], S[:, 2]), float).ravel()
+    text = '%s|%s|%.9g|%s' % (kind, shape, r,
+                              ','.join('%.9g' % x for x in v))
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()[:20]
+
+
+def operator_defaults(kind):
+    """(mu, fold, params) as the operator passes them for a freshly
+    chosen preset: declared defaults, floats rounded to 32 bits the way
+    a Blender FloatProperty stores them."""
+    mu, fold, params = 1.3, 3, {}
+    for attr, _l, ptype, default, _lo, _hi, _d in preset_params(kind):
+        val = int(default) if ptype == 'INT' \
+            else float(np.float32(default))
+        if attr == 'mu':
+            mu = val
+        elif attr == 'fold':
+            fold = val
+        else:
+            params[attr] = val
+    return float(np.float32(mu)), int(fold), params
+
+
+def baked_analyses():
+    """{fingerprint: (kind, points, codes, curve points, info, lines)}.
+    `lines` is the traced singular curves as packed by `_solve_curves`,
+    or None for a table baked before curves were traced."""
+    global _baked, _baked_solver
+    if _baked is None:
+        _baked, _baked_solver = {}, ''
+        try:
+            with np.load(_BAKED_FILE, allow_pickle=False) as z:
+                if 'solver' in z.files:
+                    _baked_solver = str(z['solver'])
+                po, co = z['p_off'], z['c_off']
+                lo = z['l_off'] if 'l_off' in z.files else None
+                for i, fp in enumerate(z['fp']):
+                    _baked[str(fp)] = (
+                        str(z['kind'][i]),
+                        z['points'][po[i]:po[i + 1]].copy(),
+                        z['codes'][po[i]:po[i + 1]].copy(),
+                        z['curves'][co[i]:co[i + 1]].copy(),
+                        z['info'][i].copy(),
+                        None if lo is None
+                        else z['lines'][lo[i]:lo[i + 1]].copy())
+        except (OSError, KeyError, ValueError):
+            pass                        # no bake: everything is live
+    return _baked
+
+
+def write_baked(entries, path=None):
+    """Write [(kind, fingerprint, analysis tuple)] as the baked table.
+    The analysis is (points, codes, curve points, info) plus, optionally,
+    the traced lines from `_solve_curves`."""
+    path = path or _BAKED_FILE
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pts, cds, crv, info, lns = [], [], [], [], []
+    p_off, c_off, l_off = [0], [0], [0]
+    for _k, _fp, res in entries:
+        P, C, Q, I = res[:4]
+        L = res[4] if len(res) > 4 and res[4] is not None \
+            else np.zeros((0, 4))
+        pts.append(np.asarray(P, float).reshape(-1, 3))
+        cds.append(np.asarray(C, np.int64))
+        crv.append(np.asarray(Q, float).reshape(-1, 3))
+        info.append(np.asarray(I, np.int64))
+        lns.append(np.asarray(L, float).reshape(-1, 4))
+        p_off.append(p_off[-1] + len(pts[-1]))
+        c_off.append(c_off[-1] + len(crv[-1]))
+        l_off.append(l_off[-1] + len(lns[-1]))
+    with open(path, 'wb') as fh:
+        np.savez_compressed(
+            fh, kind=np.array([e[0] for e in entries]),
+            fp=np.array([e[1] for e in entries]),
+            points=np.concatenate(pts) if pts else np.zeros((0, 3)),
+            codes=np.concatenate(cds) if cds else np.zeros(0, np.int64),
+            curves=np.concatenate(crv) if crv else np.zeros((0, 3)),
+            info=np.array(info, np.int64).reshape(-1, 4),
+            p_off=np.array(p_off, np.int64),
+            c_off=np.array(c_off, np.int64),
+            lines=np.concatenate(lns) if lns else np.zeros((0, 4)),
+            l_off=np.array(l_off, np.int64),
+            solver=np.array(solver_fingerprint()))
+    global _baked
+    _baked = None
+
+
+def stale_baked():
+    """Polynomial presets the solver can handle whose baked entry is
+    missing or no longer matches the field: ([missing], [stale]).
+    Every entry is stale when the table was baked by another version
+    of the solver."""
+    sp_mod = _singular()
+    have = {v[0]: fp for fp, v in baked_analyses().items()}
+    if _baked_solver != solver_fingerprint():
+        have = {k: None for k in have}
+    missing, stale = [], []
+    for kind in PRESETS:
+        mu, fold, params = operator_defaults(kind)
+        deg = sp_mod.poly_degree(_field_of(kind, mu, fold, **params))
+        if not deg or (deg - 1) ** 3 > sp_mod.MAX_PATHS:
+            continue
+        if kind not in have:
+            missing.append(kind)
+        elif have[kind] != field_fingerprint(kind, mu, fold, **params):
+            stale.append(kind)
+    return missing, stale
+
+
+@_geom_cache.memoise(version=2)
+def singular_analysis(kind, mu=1.3, fold=3, **params):
+    """Real singular points of a preset, in its own coordinates.
+
+    Returns (points (K,3), type codes (K,) indexing SINGULAR_TYPES,
+    points on singular CURVES (C,3), info) with info = [degree, paths,
+    stalled paths near the region, supported (0/1)].  Unsupported
+    presets -- not polynomial, or too many paths -- report supported 0
+    and no points.  Independent of resolution, so one solve serves
+    every mesh of the same surface.  Served from the baked table when
+    the field matches an entry there; solved live otherwise."""
+    hit = baked_analyses().get(field_fingerprint(kind, mu, fold,
+                                                 **params))
+    if hit is not None:
+        return hit[1:5]
+    return _solve_singular(kind, mu, fold, ANALYSIS_MAX_PATHS, **params)
+
+
+def singular_lines(kind, mu=1.3, fold=3, **params):
+    """The traced real singular curves of a preset, from the baked table:
+    an (N,4) array of rows (x, y, z, naked), one polyline after another
+    with a row of NaN between them -- or None when the table has none
+    for this field (tracing is a bake-time job; it takes too long to run
+    inside Blender)."""
+    hit = baked_analyses().get(field_fingerprint(kind, mu, fold,
+                                                 **params))
+    return None if hit is None else hit[5]
+
+
+def _solve_curves(kind, mu, fold, **params):
+    """Trace a preset's real singular curves (surfaces.singular_curves)
+    in its default clip region, packed as `singular_lines` returns."""
+    field = _field_of(kind, mu, fold, **params)
+    deg = _singular().poly_degree(field)
+    if not deg:
+        return np.zeros((0, 4))
+    shape, r = _clip_of(kind, 0.0, **params)
+    rows = []
+    for poly, naked in _curves().real_singular_curves(field, deg, shape,
+                                                      r, slices=12):
+        if rows:
+            rows.append(np.full((1, 4), np.nan))
+        rows.append(np.column_stack([poly, naked.astype(float)]))
+    return np.vstack(rows) if rows else np.zeros((0, 4))
+
+
+def _unpack_lines(L):
+    """Packed rows -> list of ((K,3) points, (K,) naked flags)."""
+    L = np.asarray(L, float).reshape(-1, 4)
+    out, cur = [], []
+    for row in L:
+        if np.isnan(row[0]):
+            if cur:
+                out.append(np.array(cur))
+            cur = []
+        else:
+            cur.append(row)
+    if cur:
+        out.append(np.array(cur))
+    return [(a[:, :3], a[:, 3] > 0.5) for a in out]
+
+
+def _naked_runs(L, shape, r):
+    """The naked stretches of the traced curves inside the clip region,
+    as polylines: what the mesh cannot show and must be drawn."""
+    if shape == 'BALL':
+        inside = lambda X: np.linalg.norm(X, axis=-1) <= r
+    else:
+        inside = lambda X: np.abs(X).max(axis=-1) <= r
+    runs = []
+    for P, naked in _unpack_lines(L):
+        keep = naked & inside(P)
+        i = 0
+        while i < len(P):
+            if not keep[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(P) and keep[j + 1]:
+                j += 1
+            seg = [P[k] for k in range(i, j + 1)]
+            # extend each end to the clip boundary where it leaves there
+            for end, nxt in ((i, i - 1), (j, j + 1)):
+                if 0 <= nxt < len(P) and naked[nxt] and not inside(P[nxt]):
+                    a, b = P[end], P[nxt]
+                    lo, hi = 0.0, 1.0
+                    for _ in range(40):
+                        m = 0.5 * (lo + hi)
+                        if inside(a + m * (b - a)):
+                            lo = m
+                        else:
+                            hi = m
+                    q = a + lo * (b - a)
+                    if end == i:
+                        seg.insert(0, q)
+                    else:
+                        seg.append(q)
+            if len(seg) >= 2:
+                runs.append(np.array(seg))
+            i = j + 1
+    return runs
+
+
+def _solve_singular(kind, mu, fold, max_paths, **params):
+    """The live solve behind `singular_analysis`, with a path budget."""
+    sp_mod = _singular()
+    field = _field_of(kind, mu, fold, **params)
+    _shape, r = _clip_of(kind, 0.0, **params)
+    deg = sp_mod.poly_degree(field)
+    # The operator runs this on every new preset, so it must not stall
+    # Blender: (d-1)^3 paths at degree 12 (Sarti) take most of a minute.
+    if deg and (deg - 1) ** 3 > max_paths:
+        return (np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 3)),
+                np.array([deg, (deg - 1) ** 3, 0, 0], np.int64))
+    sp = sp_mod.singular_points(field, deg, radius=2.0 * r) \
+        if deg else None
+    if sp is None:
+        return (np.zeros((0, 3)), np.zeros(0, np.int64), np.zeros((0, 3)),
+                np.array([deg or 0, 0, 0, 0], np.int64))
+    codes = np.array([SINGULAR_TYPES.index(t) for t in sp['types']],
+                     np.int64)
+    return (sp['points'], codes, sp['curve_points'],
+            np.array([sp['degree'], sp['paths'], sp['failed'], 1],
+                     np.int64))
+
+
+@_geom_cache.memoise(version=1)
+def piece_witnesses(kind, mu=1.3, fold=3, clip=0.0, **params):
+    """A point on every connected piece of the surface inside a BALL
+    preset's clip ball (critical points of distance; see
+    singular_points.component_witnesses).  Returns (points (K,3),
+    [stalled, supported]) in the preset's own coordinates."""
+    sp_mod = _singular()
+    shape, r = _clip_of(kind, clip, **params)
+    field = _field_of(kind, mu, fold, **params)
+    deg = sp_mod.poly_degree(field)
+    res = sp_mod.component_witnesses(field, deg, radius=r) if deg else None
+    if res is None:
+        return np.zeros((0, 3)), np.array([0, 0], np.int64)
+    return res[0], np.array([res[1], 1], np.int64)
+
+
+def _in_region(P, shape, r, margin=0.0):
+    P = np.asarray(P, float).reshape(-1, 3)
+    if shape == 'BALL':
+        return np.linalg.norm(P, axis=1) <= r * (1.0 - margin)
+    return np.all(np.abs(P) <= r * (1.0 - margin), axis=1)
+
+
+def build_algebraic_analysed(kind, res, mu=1.3, clip=0.0, scale=1.0,
+                             fold=3, refine=1, exact_nodes=True,
+                             check_pieces=False, with_pieces=True,
+                             with_curves=True, thin_layers=False,
+                             **params):
+    """`build_algebraic` plus everything the singular-point engine adds.
+
+    Returns a dict, all geometry in the same fitted, scaled frame as the
+    mesh:
+      verts, tris        the mesh; with `exact_nodes`, every node and
+                         cusp inside the region is ONE exact vertex at
+                         which its sheets meet
+      singular           (K,3) singular points inside the region
+      singular_types     their types ('node', 'isolated', 'cusp',
+                         'degenerate')
+      apex               mesh vertex index of each, or -1
+      singular_curves    count of points found on curves of singularities
+      pieces, piece_class, piece_open
+                         per-triangle piece label, per-piece look-alike
+                         class, per-piece "reaches the clip boundary"
+      real_curves        list of (K,3) polylines: naked singular curves,
+                         on the surface with no sheet through them
+                         (umbrella handles), which the mesh cannot show --
+                         traced anywhere when the preset's curves are
+                         baked, else found along the coordinate axes
+      missing            (M,3) points of pieces the mesh does not contain
+                         (only with `check_pieces`, BALL presets)
+      normals            (N,3) unit surface normals at the verts
+                         (`surface_normals`); zero at a node's apex
+      info               dict: degree, paths, stalled, supported,
+                         pieces_checked, witness_stalled
+    `thin_layers` also meshes sheets closer together than a cell.
+    """
+    (V, T, P, codes, apex, ncurve, lab, cls, open_, real_curves,
+     missing, info) = _analysed_core(kind, res, mu, clip, fold, refine,
+                                     bool(exact_nodes), bool(check_pieces),
+                                     bool(with_pieces), bool(with_curves),
+                                     bool(thin_layers), **params)
+    types = [SINGULAR_TYPES[int(c)] for c in codes]
+    N = surface_normals(_field_of(kind, mu, fold, **params), V)
+    ap = np.asarray(apex, np.int64)
+    N[ap[ap >= 0]] = 0.0            # an apex has no single normal
+    V, c, f = _fit_cube(V)
+    s = float(scale)
+    tf = lambda X: (np.asarray(X, float).reshape(-1, 3) - c) * f * s
+    return {
+        'verts': V * s, 'tris': T, 'normals': N,
+        'singular': tf(P), 'singular_types': types,
+        'apex': [int(a) for a in apex],
+        'singular_curves': int(ncurve),
+        'pieces': lab, 'piece_class': cls, 'piece_open': open_,
+        'real_curves': [tf(seg) for seg
+                        in _split_nan(np.asarray(real_curves, float))],
+        'missing': tf(missing),
+        'info': {'degree': int(info[0]), 'paths': int(info[1]),
+                 'stalled': int(info[2]), 'supported': bool(info[3]),
+                 'pieces_checked': bool(info[4]),
+                 'witness_stalled': int(info[5])},
+    }
+
+
+# The analysed mesh in the preset's own frame, as a tuple of arrays so
+# the geometry cache can keep it on disk: a repeat of the same surface
+# and settings, in this session or a later one, is a load, not a solve.
+@_geom_cache.memoise(version=10)
+def _analysed_core(kind, res, mu, clip, fold, refine, exact_nodes,
+                   check_pieces, with_pieces, with_curves,
+                   thin_layers=False, **params):
+    sp_mod = _singular()
+    shape, r = _clip_of(kind, clip, **params)
+    field = _field_of(kind, mu, fold, **params)
+    V, T = _raw_algebraic(kind, res, mu, clip, fold, refine,
+                          bool(thin_layers), **params)
+    P, codes, curve_pts, info = singular_analysis(kind, mu, fold,
+                                                  **params)
+    inside = _in_region(P, shape, r, margin=1e-6)
+    P, codes = P[inside], codes[inside]
+    # A point lying on a traced singular curve is a point OF the curve,
+    # not an isolated singularity: on curves along which F is very flat
+    # the solver's local tests cannot always tell, but the baked curves
+    # can (measured: such points sit within 0.008 of a curve, genuine
+    # isolated points 0.13 or more away, in clip radii of 1 to 4).
+    lines = singular_lines(kind, mu, fold, **params)
+    r0 = _clip_of(kind, 0.0, **params)[1]
+    if lines is not None and len(lines) and len(P):
+        polys = [q for q, _n in _unpack_lines(lines) if len(q) > 1]
+        if polys:
+            near = np.zeros(len(P), dtype=bool)
+            for q in polys:
+                near |= _curves()._seg_dist(P, q[:-1], q[1:]) <= 0.02 * r0
+            if np.any(near):
+                curve_pts = np.vstack([np.asarray(curve_pts, float)
+                                       .reshape(-1, 3), P[near]])
+                P, codes = P[~near], codes[~near]
+    types = [SINGULAR_TYPES[int(c)] for c in codes]
+    cell = 2.0 * r / (max(int(res), 1) * 2 ** max(0, int(refine)))
+    apex = [-1] * len(P)
+    if exact_nodes and len(P) and len(T):
+        sharp = [i for i, t in enumerate(types) if t != 'isolated']
+        # A node is a double cone: cutting it opens one loop per nappe.
+        # Near the clip rim one nappe may be clipped away, so ask less.
+        if shape == 'BALL':
+            gap = r - np.linalg.norm(P[sharp], axis=1)
+        else:
+            gap = r - np.abs(P[sharp]).max(axis=1) if len(sharp) \
+                else np.zeros(0)
+        loops = [2 if types[i] == 'node' and g > 6.0 * cell else 1
+                 for i, g in zip(sharp, gap)]
+        # ... and a flat cone must be cut far enough out that the mesher
+        # had its two nappes apart
+        node_i = [k for k, i in enumerate(sharp) if types[i] == 'node']
+        reach = np.zeros(len(sharp))
+        if node_i:
+            reach[node_i] = sp_mod.cone_reach(
+                field, int(info[0]), P[[sharp[k] for k in node_i]])
+        V, T, ap = sp_mod.sharpen_points(V, T, P[sharp], cell, loops,
+                                         reach)
+        for i, a in zip(sharp, ap):
+            apex[i] = a
+    # pieces: edge-connected, so sheets meeting only at an apex separate
+    # Pieces and real curves are only for colouring and drawing; the
+    # default (Exact Nodes alone) skips them, as they cost more than the
+    # node rebuild itself on a million-triangle mesh.
+    # Degenerate and repeated triangles: Blender's mesh validation
+    # deletes them, which would shift every per-face label after the
+    # first one onto the wrong face.  Drop them here, before labelling.
+    if len(T):
+        T = np.asarray(T, np.int64)
+        ok = ((T[:, 0] != T[:, 1]) & (T[:, 1] != T[:, 2])
+              & (T[:, 0] != T[:, 2]))
+        T = T[ok]
+        _u, first = np.unique(np.sort(T, axis=1), axis=0,
+                              return_index=True)
+        T = T[np.sort(first)]
+    lab = (sp_mod.pieces(T) if len(T) and with_pieces
+           else np.zeros(0, np.int64))
+    # slivers the mesher leaves along a singular curve, or around a
+    # higher-order point such as a triple point, are not pieces
+    if len(lab) and (len(curve_pts) or 'degenerate' in types):
+        lab = sp_mod.absorb_fragments(V, T, lab, field, cell)
+    npc = int(lab.max()) + 1 if len(lab) else 0
+    tol = 1e-6 * r
+    if shape == 'BALL':
+        on_rim = np.abs(np.linalg.norm(V, axis=1) - r) <= tol
+    else:
+        on_rim = np.any(np.abs(np.abs(V) - r) <= 1e-3 * r, axis=1)
+    open_ = np.zeros(npc, dtype=bool)
+    if npc:
+        tri_open = on_rim[T].any(axis=1)
+        np.logical_or.at(open_, lab, tri_open)
+    cls, _area = (sp_mod.piece_classes(V, T, lab, open_) if npc
+                  else (np.zeros(0, int), None))
+    real_curves = []
+    if with_curves:
+        L = singular_lines(kind, mu, fold, **params)
+        # the bake traced the default region with 15% to spare
+        if L is not None and r <= 1.15 * _clip_of(kind, 0.0, **params)[1]:
+            # traced by the bake: every naked singular curve, anywhere
+            real_curves = _naked_runs(L, shape, r)
+        else:
+            # live: naked curves along the coordinate axes only
+            real_curves = sp_mod.axis_real_curves(field, r, shape)
+            if shape == 'BALL':
+                real_curves = [_clip_segment_to_ball(s, r)
+                               for s in real_curves]
+                real_curves = [s for s in real_curves if s is not None]
+    missing = np.zeros((0, 3))
+    wstall, checked = 0, False
+    if check_pieces and shape == 'BALL':
+        W, winfo = piece_witnesses(kind, mu, fold, clip, **params)
+        if winfo[1]:
+            checked = True
+            wstall = int(winfo[0])
+            W = np.vstack([W, P]) if len(P) else W
+            missing = sp_mod.missing_witnesses(W, V, 3.0 * cell)
+    # carry everything into the fitted frame
+    # polylines packed one after another, a NaN row between them
+    rc = np.zeros((0, 3))
+    for k, seg in enumerate(real_curves):
+        seg = np.asarray(seg, float).reshape(-1, 3)
+        rc = np.vstack([rc, np.full((1, 3), np.nan), seg] if k else
+                       [rc, seg])
+    return (V, T, P, codes, np.asarray(apex, np.int64), int(len(curve_pts)),
+            lab, np.asarray(cls, np.int64), open_, rc,
+            np.asarray(missing, float).reshape(-1, 3),
+            np.array([int(info[0]), int(info[1]), int(info[2]),
+                      int(info[3]), int(checked), int(wstall)], np.int64))
+
+
+
+def _split_nan(A):
+    """Rows separated by NaN rows -> list of arrays."""
+    A = np.asarray(A, float).reshape(-1, 3)
+    out, cur = [], []
+    for row in A:
+        if np.isnan(row[0]):
+            if cur:
+                out.append(np.array(cur))
+            cur = []
+        else:
+            cur.append(row)
+    if cur:
+        out.append(np.array(cur))
+    return out
+
+
+def _clip_segment_to_ball(seg, r):
+    """The part of segment seg (2,3) inside |x| <= r, or None."""
+    a, b = np.asarray(seg, float)
+    d = b - a
+    A, B, C = d @ d, 2 * a @ d, a @ a - r * r
+    disc = B * B - 4 * A * C
+    if A <= 0 or disc <= 0:
+        return None
+    s0 = max(0.0, (-B - np.sqrt(disc)) / (2 * A))
+    s1 = min(1.0, (-B + np.sqrt(disc)) / (2 * A))
+    if s1 - s0 <= 1e-9:
+        return None
+    return np.array([a + s0 * d, a + s1 * d])
 
 
 def _selftest():
@@ -3823,6 +4465,51 @@ def _selftest():
         assert float(V.min()) < 0.0 < float(V.max()), key
     print("henrici / cushion / cassinian: all three cross zero inside "
           "their clip boxes")
+
+    # Node counts from the singular-point solver, against the published
+    # record for each surface.  Only counts the solver has reproduced
+    # independently are gated: the Barth sextic's 65 nodes include 15 on
+    # the plane at infinity, so 50 lie in the affine chart; the decic's
+    # 345 likewise include 45 at infinity.
+    want = {'CAYLEY': 4, 'KUMMER': 16, 'BARTH': 50, 'TOGLIATTI': 31,
+            'BARTH_DECIC': 300}
+    got = {}
+    for key, n in want.items():
+        if key not in PRESETS:
+            continue
+        _p, codes, _c, info = singular_analysis(key)
+        got[key] = int(np.sum(np.asarray(codes) == 0))
+    good = all(got[k] == want[k] for k in got)
+    ok &= good
+    print("algebraic: real node counts %s %s"
+          % (', '.join('%s %d' % kv for kv in got.items()),
+             'OK' if good else 'FAIL want %s' % want))
+
+    # The shipped analyses must describe the equations as they now are.
+    # A stale entry is harmless at run time (it stops matching and the
+    # preset is solved live) but it means the bake was forgotten.
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        missing, stale = stale_baked()
+    good = not missing and not stale
+    ok &= good
+    print("algebraic: %d baked singular analyses, all current %s"
+          % (len(baked_analyses()), 'OK' if good else
+             'FAIL missing=%s stale=%s -- run python '
+             'tools/bake_singular_points.py' % (missing, stale)))
+    # and the lookup really serves them: a solve that would take most of
+    # a minute live comes back at once
+    import time as _t
+    t0 = _t.time()
+    s_mu, s_fold, s_par = operator_defaults('SARTI_DODECIC')
+    _p, codes, _c, info = singular_analysis.__wrapped__(
+        'SARTI_DODECIC', s_mu, s_fold, **s_par)
+    dt = _t.time() - t0
+    good = bool(info[3]) and int(np.sum(codes == 0)) > 0 and dt < 5.0
+    ok &= good
+    print("algebraic: Sarti dodecic served from the bake (%d nodes, %.2fs)"
+          " %s" % (int(np.sum(codes == 0)), dt, 'OK' if good else 'FAIL'))
 
     print("RESULT:", "OK" if ok else "FAIL")
     if not ok:
