@@ -325,8 +325,8 @@ Renders of each selectable option:
 </tr>
 <tr>
 <td align="center"><img src="../images/variants/tpms__STESSMANN.png" width="200"><br><sub>Stessmann's Surface (exact fundamental piece, conjugate to I-WP)</sub></td>
-<td align="center"><img src="../images/variants/tpms__TRIPLY_COSTA.png" width="200"><br><sub>Triply Periodic Costa (Batista, exact fundamental piece, genus 5)</sub></td>
-<td align="center"><img src="../images/variants/tpms__TRIPLY_HORGAN.png" width="200"><br><sub>Triply Periodic Horgan Surface (exact fundamental piece, genus 5)</sub></td>
+<td align="center"><img src="../images/variants/tpms__TRIPLY_COSTA.png" width="200"><br><sub>Triply Periodic Costa (Batista, genus 5)</sub></td>
+<td align="center"><img src="../images/variants/tpms__TRIPLY_HORGAN.png" width="200"><br><sub>Triply Periodic Horgan Surface (genus 5)</sub></td>
 </tr>
 <tr>
 <td align="center"><img src="../images/variants/tpms__WEI_G4.png" width="200"><br><sub>Wei Triply Periodic Surface (genus 4, a=0.1 b=0.3 member)</sub></td>

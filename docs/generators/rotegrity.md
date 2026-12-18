@@ -48,6 +48,7 @@ Renders of each selectable option:
 <tr>
 <td align="center"><img src="../images/variants/rotegrity__CUBE.png" width="200"><br><sub>Cube</sub></td>
 <td align="center"><img src="../images/variants/rotegrity__DODECA.png" width="200"><br><sub>Dodecahedron</sub></td>
+<td align="center"><img src="../images/variants/rotegrity__CONWAY.png" width="200"><br><sub>Conway Word</sub></td>
 </tr>
 </table>
 

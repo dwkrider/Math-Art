@@ -44,6 +44,7 @@ Renders of each selectable option:
 <tr>
 <td align="center"><img src="../images/variants/sponge__MOSELYL.png" width="200"><br><sub>Mosely Snowflake (light)</sub></td>
 <td align="center"><img src="../images/variants/sponge__CANTOR.png" width="200"><br><sub>Cantor Dust</sub></td>
+<td align="center"><img src="../images/variants/sponge__MENGER4.png" width="200"><br><sub>4-D Menger Slice</sub></td>
 </tr>
 </table>
 

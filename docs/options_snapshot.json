@@ -35,6 +35,21 @@
    "Scale"
   ]
  },
+ "curve.collatz_tree_add": {
+  "label": "Collatz Tree",
+  "options": [
+   "Depth",
+   "Even Turn",
+   "Odd Turn",
+   "Length Decay",
+   "Twist",
+   "Wave",
+   "Wave Period",
+   "Stem Radius",
+   "Taper",
+   "Color"
+  ]
+ },
  "curve.dual_helix_add": {
   "label": "Dual Helix",
   "options": [
@@ -170,6 +185,11 @@
    "Bevel Resolution",
    "Tube Sides",
    "Surface Opacity",
+   "Ribbon Width",
+   "Width",
+   "Weave Depth",
+   "Thickness",
+   "Trim Radius",
    "Beads / Fibre",
    "Bead Radius",
    "Markers / Fibre",
@@ -425,7 +445,9 @@
    "Bevel Resolution",
    "Tube Sides",
    "Color Components",
-   "Scale"
+   "Scale",
+   "Show Torus",
+   "Torus Opacity"
   ]
  },
  "curve.turtle_curve_add": {
@@ -475,6 +497,7 @@
    "Preset",
    "Resolution",
    "Refinement",
+   "Thin Layers",
    "Scale",
    "Node Sharpness",
    "Folds",
@@ -500,6 +523,14 @@
    "Clip Override",
    "Thickness",
    "Smooth Shading",
+   "Exact Nodes",
+   "Node Markers",
+   "Marker Radius",
+   "Piece Colors",
+   "Separate by Color",
+   "Real Curves and Points",
+   "Check Pieces",
+   "Reinforce Nodes",
    "Rim Curve",
    "Rim Thickness",
    "Rim Smoothing",
@@ -524,9 +555,17 @@
  "mesh.aperiodic_add": {
   "label": "Aperiodic Tiling",
   "options": [
+   "Halftone",
+   "Image",
+   "Smallest Tile",
+   "Largest Tile",
+   "Contrast",
+   "Invert",
    "Tiling",
    "P2 Seed",
    "Generations",
+   "Patch Size",
+   "Random Seed",
    "Color By",
    "Margin",
    "Relief Height",
@@ -804,6 +843,38 @@
    "Smooth Shading",
    "Sharp Rims",
    "Scale"
+  ]
+ },
+ "mesh.complex_landscape_add": {
+  "label": "Complex Landscape",
+  "options": [
+   "Preset",
+   "Mode",
+   "Function",
+   "Expression",
+   "Degree",
+   "Family",
+   "Plane",
+   "Constant (Real)",
+   "Constant (Imaginary)",
+   "Step Factor (Real)",
+   "Step Factor (Imaginary)",
+   "Center (Real)",
+   "Center (Imaginary)",
+   "Real Span",
+   "Imaginary Span",
+   "Resolution",
+   "Height From",
+   "Height Limit",
+   "Height From",
+   "Iterations",
+   "Coloring",
+   "Phase Lines",
+   "Relief Depth",
+   "Smoothing",
+   "Invert",
+   "Base Thickness",
+   "Smooth Shading"
   ]
  },
  "mesh.constant_width_add": {
@@ -1103,6 +1174,8 @@
    "Object",
    "Repeats",
    "Color By",
+   "Colors",
+   "Coloring",
    "Margin",
    "Relief Height",
    "Separate Cells"
@@ -1213,6 +1286,29 @@
    "Scale"
   ]
  },
+ "mesh.hitomezashi_add": {
+  "label": "Hitomezashi",
+  "options": [
+   "Words",
+   "Preset",
+   "Column Word",
+   "Row Word",
+   "Third Word",
+   "Columns",
+   "Rows",
+   "Lines per Direction",
+   "Smoothness",
+   "Seed",
+   "Density",
+   "Surface",
+   "Tube Ratio",
+   "Output",
+   "Relief Height",
+   "Base Thickness",
+   "Thread Radius",
+   "Color Each Loop"
+  ]
+ },
  "mesh.hopf_torus_add": {
   "label": "Hopf & Willmore Tori",
   "options": [
@@ -1282,6 +1378,12 @@
  "mesh.hyperbolic_tiling_add": {
   "label": "Hyperbolic Tiling",
   "options": [
+   "Halftone",
+   "Image",
+   "Smallest Tile",
+   "Largest Tile",
+   "Contrast",
+   "Invert",
    "Form",
    "p",
    "q",
@@ -1295,6 +1397,10 @@
    "Cap Centres",
    "Checkerboard",
    "Color By",
+   "Colors",
+   "Coloring",
+   "Rotations Only",
+   "Split Tiles",
    "Hide Off-Parity Tiles",
    "Margin",
    "Relief Height",
@@ -1481,6 +1587,8 @@
    "Cells Y",
    "Edge Shape",
    "Color By",
+   "Colors",
+   "Coloring",
    "Margin",
    "Relief Height",
    "Trim Boundary",
@@ -1632,6 +1740,11 @@
    "Bulb Power",
    "Iterations",
    "Julia Slice (w)",
+   "Mirrors",
+   "Fold Scale",
+   "Turn Axis",
+   "Turn Before Fold",
+   "Turn After Fold",
    "Scale",
    "Largest Part Only",
    "Thickness",
@@ -2014,6 +2127,32 @@
    "Even Thickness"
   ]
  },
+ "mesh.parquet_deformation_add": {
+  "label": "Parquet Deformation",
+  "options": [
+   "Tiling",
+   "Length",
+   "Width",
+   "Evolution",
+   "Start Shape",
+   "End Shape",
+   "Variation",
+   "Generations",
+   "Ramp",
+   "Steps",
+   "Surface",
+   "Color By",
+   "Stages",
+   "Colors",
+   "Coloring",
+   "Output",
+   "Line Width",
+   "Margin",
+   "Relief Height",
+   "Trim Boundary",
+   "Separate Tiles"
+  ]
+ },
  "mesh.periodic_minimal_add": {
   "label": "Minimal Surfaces (Periodic)",
   "options": [
@@ -2114,6 +2253,32 @@
    "Smoothing",
    "Coloring",
    "Radius"
+  ]
+ },
+ "mesh.polyform_add": {
+  "label": "Polyforms",
+  "options": [
+   "Mode",
+   "Cells",
+   "Size",
+   "Count",
+   "Piece",
+   "Board",
+   "Width",
+   "Height",
+   "Depth",
+   "Shape",
+   "Fit Board",
+   "Copies of One Piece",
+   "Seed",
+   "Search Limit",
+   "Time Limit",
+   "Rings",
+   "Thickness",
+   "Gap",
+   "Color",
+   "Truchet",
+   "Line Width"
   ]
  },
  "mesh.polyhedral_torus_add": {
@@ -2286,6 +2451,24 @@
    "Rise",
    "Size Gradient",
    "Scale"
+  ]
+ },
+ "mesh.rectangle_dissection_add": {
+  "label": "Rectangle Dissection",
+  "options": [
+   "Rectangle",
+   "Levels",
+   "Equalize Sizes",
+   "Large Piece Corner",
+   "Middle Piece Corner",
+   "Small Piece Corner",
+   "Half Corner",
+   "Height",
+   "Relief Height",
+   "Block Height",
+   "Gap",
+   "Base Thickness",
+   "Color"
   ]
  },
  "mesh.regular_solid_add": {
@@ -2560,8 +2743,12 @@
   "label": "Rotegrity",
   "options": [
    "Seed",
+   "Conway Word",
    "Geodesic Frequency",
+   "Construction",
    "Twist",
+   "Overhang",
+   "Layered",
    "Extension",
    "Strap Width",
    "Strap Thickness",
@@ -2950,6 +3137,12 @@
   "options": [
    "Fractal",
    "Level",
+   "Twist",
+   "Twist Axis",
+   "Hole Size",
+   "Sponge",
+   "Slice Position",
+   "Resolution",
    "Size"
   ]
  },
@@ -3124,9 +3317,30 @@
    "Scale"
   ]
  },
+ "mesh.tensegrity_add": {
+  "label": "Tensegrity",
+  "options": [
+   "Structure",
+   "Sides",
+   "Height",
+   "Polyhedron",
+   "Conway Word",
+   "Balance",
+   "Start Twist",
+   "Tension",
+   "Strut Thickness",
+   "Cable Thickness"
+  ]
+ },
  "mesh.tiling_add": {
   "label": "Tiling",
   "options": [
+   "Halftone",
+   "Image",
+   "Smallest Tile",
+   "Largest Tile",
+   "Contrast",
+   "Invert",
    "Tiling",
    "Cells X",
    "Cells Y",
@@ -3172,6 +3386,10 @@
    "Strip Width",
    "Strip Thickness",
    "Center Ridge",
+   "First Winding",
+   "Second Winding",
+   "Half (Mobius Band)",
+   "Pole on Surface",
    "Scale",
    "Thickness",
    "Smooth Shading"
@@ -3218,6 +3436,80 @@
    "Bevel Gap",
    "Explode",
    "Separate Meshes"
+  ]
+ },
+ "mesh.truchet_3d_add": {
+  "label": "Batwing Truchet Tiles",
+  "options": [
+   "Cubes X",
+   "Cubes Y",
+   "Cubes Z",
+   "Joins",
+   "Seed",
+   "Mirror Chance",
+   "Word X",
+   "Word Y",
+   "Word Z",
+   "Resolution",
+   "Close Translation Seams",
+   "Thickness",
+   "Smooth Shading",
+   "Color by Orientation",
+   "Rim Curve",
+   "Rim Thickness",
+   "Rim Smoothing",
+   "Rim Profile",
+   "Rim Twist",
+   "Reeds"
+  ]
+ },
+ "mesh.truchet_add": {
+  "label": "Truchet Tiles",
+  "options": [
+   "Surface",
+   "Tiling",
+   "Size",
+   "Cells Around",
+   "Tube Ratio",
+   "Even Tiles",
+   "Square Cells",
+   "Grid per Cube Face",
+   "Round",
+   "Points per Edge",
+   "Tile Set",
+   "Arrangement",
+   "Seed",
+   "Bias",
+   "Column Word",
+   "Row Word",
+   "Close at Border",
+   "Picture",
+   "Image",
+   "Invert",
+   "Swap Colors",
+   "Text",
+   "Background",
+   "Tiles Across",
+   "Levels",
+   "Split Chance",
+   "Layout",
+   "Shape",
+   "Font",
+   "Font File",
+   "Blur",
+   "Fit Wings",
+   "Clean Panel Edge",
+   "Output",
+   "Motifs",
+   "Curve",
+   "Bulge",
+   "Output",
+   "Strand Style",
+   "Strand Width",
+   "Relief",
+   "Base",
+   "Color Strands",
+   "Smoothness"
   ]
  },
  "mesh.turks_head_add": {
@@ -3331,6 +3623,8 @@
    "Cells X",
    "Cells Y",
    "Color By",
+   "Colors",
+   "Coloring",
    "Margin",
    "Relief Height",
    "Surface",
@@ -3686,7 +3980,7 @@
   ]
  },
  "object.voronoi_openwork_add": {
-  "label": "Voronoi Openwork (Experimental)",
+  "label": "Voronoi Openwork",
   "options": [
    "Holes",
    "Strut Width",
@@ -3694,7 +3988,14 @@
    "Thickness",
    "Keep Boundary Frame",
    "Random Seed",
-   "Smooth Shading"
+   "Smooth Shading",
+   "Halftone",
+   "Image",
+   "Projection",
+   "Thinnest Strut",
+   "Thickest Strut",
+   "Contrast",
+   "Invert"
   ]
  }
 }

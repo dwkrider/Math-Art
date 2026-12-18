@@ -45,6 +45,9 @@ Renders of each selectable option:
 <td align="center"><img src="../images/variants/mandelbulb__JULIA.png" width="200"><br><sub>Quaternion Julia</sub></td>
 <td align="center"><img src="../images/variants/mandelbulb__MANDELBOX.png" width="200"><br><sub>Mandelbox</sub></td>
 </tr>
+<tr>
+<td align="center"><img src="../images/variants/mandelbulb__KIFS.png" width="200"><br><sub>Kaleidoscopic IFS</sub></td>
+</tr>
 </table>
 
 ## How it works

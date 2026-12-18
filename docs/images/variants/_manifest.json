@@ -1201,12 +1201,12 @@
   ],
   [
    "TRIPLY_COSTA",
-   "Triply Periodic Costa (Batista, exact fundamental piece, genus 5)",
+   "Triply Periodic Costa (Batista, genus 5)",
    "TPMS Non-Cubic"
   ],
   [
    "TRIPLY_HORGAN",
-   "Triply Periodic Horgan Surface (exact fundamental piece, genus 5)",
+   "Triply Periodic Horgan Surface (genus 5)",
    "TPMS Non-Cubic"
   ],
   [
@@ -2031,6 +2031,10 @@
   [
    "SUDANESE",
    "Sudanese Mobius Band"
+  ],
+  [
+   "LAWSON",
+   "Lawson Surface"
   ],
   [
    "CROSSCAP",
@@ -3152,6 +3156,10 @@
   [
    "DODECA",
    "Dodecahedron"
+  ],
+  [
+   "CONWAY",
+   "Conway Word"
   ]
  ],
  "twisted_polyhedron": [
@@ -3720,6 +3728,10 @@
   [
    "CANTOR",
    "Cantor Dust"
+  ],
+  [
+   "MENGER4",
+   "4-D Menger Slice"
   ]
  ],
  "fractal_polyhedron": [
@@ -4892,6 +4904,14 @@
   [
    "SPECTRE",
    "Spectre (Chiral Monotile)"
+  ],
+  [
+   "PINWHEEL",
+   "Pinwheel"
+  ],
+  [
+   "WANG_JEANDEL_RAO",
+   "Wang Tiles (Jeandel-Rao)"
   ]
  ],
  "apollonian": [
@@ -6441,6 +6461,10 @@
   [
    "MANDELBOX",
    "Mandelbox"
+  ],
+  [
+   "KIFS",
+   "Kaleidoscopic IFS"
   ]
  ],
  "map_lsystem": [
@@ -9837,6 +9861,62 @@
   [
    "DISPHENOID",
    "Disphenoid"
+  ]
+ ],
+ "parquet_deformation": [
+  [
+   "P1",
+   "Translation (p1)"
+  ],
+  [
+   "P2",
+   "2-fold (p2)"
+  ],
+  [
+   "PG",
+   "Glide (pg)"
+  ],
+  [
+   "PGG",
+   "Double Glide (pgg)"
+  ],
+  [
+   "CMM",
+   "Rhombic (cmm)"
+  ],
+  [
+   "P4",
+   "4-fold (p4)"
+  ],
+  [
+   "P4G",
+   "4-fold Mirror (p4g)"
+  ],
+  [
+   "P3",
+   "3-fold Pinwheel (p3)"
+  ],
+  [
+   "P6",
+   "6-fold Pinwheel (p6)"
+  ],
+  [
+   "P31M",
+   "3-fold Mirror Pinwheel (p31m)"
+  ]
+ ],
+ "tensegrity": [
+  [
+   "PRISM",
+   "Twisted Prism"
+  ],
+  [
+   "OCTAHEDRON",
+   "Expanded Octahedron"
+  ],
+  [
+   "POLYHEDRON",
+   "Polyhedron Model"
   ]
  ]
 }

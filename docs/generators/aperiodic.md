@@ -62,6 +62,10 @@ Renders of each selectable option:
 <tr>
 <td align="center"><img src="../images/variants/aperiodic__COMET.png" width="200"><br><sub>Comet</sub></td>
 <td align="center"><img src="../images/variants/aperiodic__SPECTRE.png" width="200"><br><sub>Spectre (Chiral Monotile)</sub></td>
+<td align="center"><img src="../images/variants/aperiodic__PINWHEEL.png" width="200"><br><sub>Pinwheel</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="../images/variants/aperiodic__WANG_JEANDEL_RAO.png" width="200"><br><sub>Wang Tiles (Jeandel-Rao)</sub></td>
 </tr>
 </table>
 
