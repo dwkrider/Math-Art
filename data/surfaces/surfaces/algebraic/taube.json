@@ -17,8 +17,8 @@
     "exactness": "elementary",
     "scale": "published",
     "clip": {
-      "shape": "BOX",
-      "radius": 1.2
+      "shape": "BALL",
+      "radius": 4.0
     },
     "polynomial": "256*z**3-128*x**2*z**2+16*x**4*z+144*x*y**2*z-4*x**3*y**2-27*y**4"
   },
@@ -45,7 +45,7 @@
     }
   ],
   "provenance": {
-    "definition": "Closed form reproduced numerically against the shipped implementation (math_art/surfaces/algebraic.py) over 240 sample points: matches oracle x 1 over 240 points (worst 0).",
+    "definition": "Closed form reproduced numerically against the shipped implementation (math_art/surfaces/algebraic.py) over 240 sample points: matches oracle x 1 over 240 points (worst 7.11e-15).",
     "sources": [
       "H. Hauser, \"Bildergalerie algebraischer Flaechen\", Universitaet Wien.  https://homepage.univie.ac.at/herwig.hauser/bildergalerie/",
       "S. Amethyst, 3D-printed renderings of the same gallery, https://silviana.org/gallery/hauser/",

@@ -17,8 +17,8 @@
     "exactness": "elementary",
     "scale": "published",
     "clip": {
-      "shape": "BOX",
-      "radius": 1.2
+      "shape": "BALL",
+      "radius": 1.5
     },
     "polynomial": "(1/2*x**2+2*x*z**2+5*y**6+15*y**4+1/2*z**2)-(15*y**5+5*y**3)"
   },
