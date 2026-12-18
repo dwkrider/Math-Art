@@ -50,17 +50,28 @@
 #     separatrix (dR built from a latitude-warp map -- see _dv_delta).
 #     The genuine class {1,1} body needs d < 5e-5 (visually a ball), so
 #     -- as in the paper's own figures -- d defaults to an exaggerated
-#     value to make the shape visible.
+#     value to make the shape visible.  That exaggerated body is NOT
+#     convex: the latitude warp makes dR steep near the poles, and the
+#     smallest principal curvature goes negative once d exceeds ~6e-5,
+#     the same scale as the paper's bound.  It illustrates the seam,
+#     not a solid that balances.
 #
 #   * SLOAN I / SLOAN II -- M. L. Sloan's two closed-form ANALYTIC
 #     gombocs (infinitely differentiable), r^4 = 1 + 4 beta sin(theta)
 #     cos(phi - P(theta)) with theta the polar angle and phi the
 #     azimuth:
-#         Sloan 1:  P = 5 theta                              (beta<=0.15)
-#         Sloan 2:  P = (3pi/2)(cos theta - cos^3 theta / 3) (beta<=0.17)
+#         Sloan 1:  P = 5 theta
+#         Sloan 2:  P = (3pi/2)(cos theta - cos^3 theta / 3)
 #     These provably have exactly two equilibria, but (footnote 2 of
 #     Sloan) are only small perturbations of a sphere -- they do NOT
-#     look like the fabricated object.
+#     look like the fabricated object.  Sloan's note suggests beta up to
+#     0.15 (I) / 0.17 (II) keeps them convex; a direct check of the
+#     principal curvatures shows convexity actually fails above
+#     beta ~ 0.032 (I) / ~ 0.035 (II).  To first order the body is a
+#     stack of unit-sphere slices whose centres wind by beta along
+#     P(theta), so the meridian stays convex only while
+#     beta * P'(theta)^2 is below ~1 -- P' = 5 makes that ~1/25, not
+#     ~1/7.  The default beta = 0.03 is inside the convex range for both.
 #
 # References:
 #   - G. Domokos and P. Varkonyi, "Mono-monostatic bodies: the answer
@@ -240,8 +251,112 @@ def build_gomboc_fabricated(sigma=0.09, level=6):
         e = np.zeros(3)
         e[k] = d
         X[:, k] = (hom(U + e) - hom(U - e)) / (2.0 * d)
+    # The surface is strictly convex, but the icosphere's connectivity is
+    # not the convex triangulation of these points: across the tightly
+    # rounded seams the fixed diagonals run against the curvature and
+    # fold inward (by up to ~28 degrees at level 6), which smooth shading
+    # shows as dents.  Every point lies on the hull, so flipping each
+    # reflex edge to the other diagonal converges to the hull itself.
+    faces = _flip_to_convex(X, faces)
     return ([tuple(map(float, p)) for p in X],
             [list(f) for f in faces])
+
+
+def _outward_sign(X, tris):
+    T = np.asarray(tris)
+    n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+    c = X[T].mean(axis=1) - X.mean(axis=0)
+    return 1.0 if np.einsum('ij,ij->', n, c) >= 0.0 else -1.0
+
+
+def _flip_to_convex(X, tris):
+    """Lawson-style flips toward local convexity: an edge whose two
+    triangles fold inward is replaced by the other diagonal of their
+    quad.  For points in convex position each flip strictly increases
+    the enclosed volume, so the loop terminates, and a triangulation
+    with no reflex edge is the convex hull."""
+    X = np.asarray(X, dtype=float)
+    tris = [list(t) for t in tris]
+    if _outward_sign(X, tris) < 0.0:
+        tris = [[a, c, b] for a, b, c in tris]
+    owner = {}                          # directed edge (a, b) -> tri index
+    for ti, (a, b, c) in enumerate(tris):
+        owner[(a, b)] = ti
+        owner[(b, c)] = ti
+        owner[(c, a)] = ti
+
+    def third(t, a, b):
+        for v in t:
+            if v != a and v != b:
+                return v
+
+    def reflex(a, b):
+        t1 = owner.get((a, b))
+        t2 = owner.get((b, a))
+        if t1 is None or t2 is None:
+            return False
+        c = third(tris[t1], a, b)
+        d = third(tris[t2], a, b)
+        n = np.cross(X[b] - X[a], X[c] - X[a])
+        scale = float(np.dot(n, n)) ** 0.5 * float(
+            np.dot(X[d] - X[a], X[d] - X[a])) ** 0.5
+        return float(np.dot(X[d] - X[a], n)) > 1e-12 * scale
+
+    stack = [(a, b) for (a, b) in owner if a < b]
+    guard = 50 * len(stack)
+    while stack and guard > 0:
+        guard -= 1
+        a, b = stack.pop()
+        if not reflex(a, b):
+            continue
+        t1 = owner[(a, b)]
+        t2 = owner[(b, a)]
+        c = third(tris[t1], a, b)
+        d = third(tris[t2], a, b)
+        if (c, d) in owner or (d, c) in owner:
+            continue                    # flip would duplicate an edge
+        for e in ((a, b), (b, c), (c, a), (b, a), (a, d), (d, b)):
+            owner.pop(e, None)
+        # quad boundary a -> d -> b -> c; new diagonal d-c
+        tris[t1] = [a, d, c]
+        tris[t2] = [d, b, c]
+        for ti in (t1, t2):
+            p, q, r = tris[ti]
+            owner[(p, q)] = ti
+            owner[(q, r)] = ti
+            owner[(r, p)] = ti
+        stack.extend(((a, d), (d, b), (b, c), (c, a)))
+    return tris
+
+
+def _reflex_edges(X, faces, tol=1e-9):
+    """Count edges whose two faces fold inward (fan-triangulating
+    polygons); a closed mesh is convex iff this is zero."""
+    X = np.asarray(X, dtype=float)
+    tris = []
+    for f in faces:
+        for k in range(1, len(f) - 1):
+            tris.append([f[0], f[k], f[k + 1]])
+    if _outward_sign(X, tris) < 0.0:
+        tris = [[a, c, b] for a, b, c in tris]
+    T = np.asarray(tris)
+    n = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+    nn = np.linalg.norm(n, axis=1)
+    owner = {}
+    for ti, (a, b, c) in enumerate(tris):
+        owner[(a, b)] = (ti, c)
+        owner[(b, c)] = (ti, a)
+        owner[(c, a)] = (ti, b)
+    size = float(np.ptp(X, axis=0).max())
+    bad = 0
+    for (a, b), (ti, _c) in owner.items():
+        o = owner.get((b, a))
+        if a > b or o is None or nn[ti] == 0.0:
+            continue
+        d = o[1]
+        if np.dot(X[d] - X[a], n[ti]) / nn[ti] > tol * size:
+            bad += 1
+    return bad
 
 
 # ---------------------------------------------------------------------
@@ -368,14 +483,17 @@ if _IN_BLENDER:
                     "with no faceting"),
                    ('DV', "Domokos-Varkonyi (2006)",
                     "The existence-proof construction R = 1 + d*dR "
-                    "with a tennis-ball-seam separatrix (d exaggerated "
-                    "for visibility)"),
+                    "with a tennis-ball-seam separatrix. The true body "
+                    "is visually a ball, so d is exaggerated for "
+                    "visibility, and the exaggerated shape is not "
+                    "convex"),
                    ('SLOAN_I', "Analytic - Sloan I",
                     "Sloan's closed-form r^4 = 1 + 4 beta sin(t) "
-                    "cos(p - 5t); a near-sphere (beta up to ~0.15)"),
+                    "cos(p - 5t); a near-sphere, convex for beta up "
+                    "to ~0.032"),
                    ('SLOAN_II', "Analytic - Sloan II",
-                    "Sloan's closed-form II; a near-sphere "
-                    "(beta up to ~0.17)")],
+                    "Sloan's closed-form II; a near-sphere, convex "
+                    "for beta up to ~0.035")],
             default='FABRICATED',
             description="Which gomboc construction to build")
         smooth_sigma: FloatProperty(
@@ -396,11 +514,14 @@ if _IN_BLENDER:
             name="Deviation d", default=0.5, min=0.0, max=0.95,
             description="Domokos-Varkonyi: deviation from the sphere "
                         "(the true body needs d < 5e-5; larger d "
-                        "exaggerates the shape, as in the paper)")
+                        "exaggerates the shape, as in the paper, and "
+                        "dents it so it is no longer convex)")
         beta: FloatProperty(
-            name="Perturbation beta", default=0.15, min=0.0, max=0.25,
-            description="Sloan: perturbation from the sphere. Keep "
-                        "<= ~0.15 (Sloan I) / ~0.17 (Sloan II)")
+            name="Perturbation beta", default=0.03, min=0.0, max=0.25,
+            description="Sloan: perturbation from the sphere. The body "
+                        "stays convex only up to ~0.032 (Sloan I) / "
+                        "~0.035 (Sloan II); larger values exaggerate "
+                        "the twist but dent the surface")
         phi_segments: IntProperty(
             name="Rings", default=128, min=8, max=400,
             description="Segments from pole to pole")
@@ -545,11 +666,15 @@ def _selftest():
     for i0 in range(0, len(U), 512):
         s = (X @ U[i0:i0 + 512].T).max(axis=0) - hu[i0:i0 + 512]
         worst = max(worst, float(s.max()))
+    # the MESH must be convex too, not just its vertices: no edge may
+    # fold inward (the raw icosphere connectivity folds ~10^4 edges)
+    nref = _reflex_edges(X, f)
     ok = (man and chi == 2 and rr.min() > 0.1 and dev > 0.2
-          and asym < 1e-6 and worst < 1e-4)
+          and asym < 1e-6 and worst < 1e-4 and nref == 0)
     print(f"gomboc[FABRICATED]: V={len(v)} F={len(f)} manifold={man} "
           f"chi={chi}(2) dev={dev:.2f} mirror_asym={asym:.1e} "
-          f"convexity_excess={worst:.1e} {'OK' if ok else 'BAD'}")
+          f"convexity_excess={worst:.1e} reflex_edges={nref} "
+          f"{'OK' if ok else 'BAD'}")
     assert ok
 
     # Domokos-Varkonyi: watertight, positive radius, d -> 0 is a sphere.
@@ -565,13 +690,20 @@ def _selftest():
     rr0 = [math.sqrt(p[0] ** 2 + p[1] ** 2 + p[2] ** 2) for p in v0]
     assert max(abs(r - 1.0) for r in rr0) < 1e-9, "d=0 must be a sphere"
 
-    # Sloan analytic forms: watertight ball, near-sphere.
-    for kind, beta in (('SLOAN_I', 0.15), ('SLOAN_II', 0.17)):
-        v, f = build_gomboc_sloan(kind, beta, 48, 64)
+    # Sloan analytic forms: watertight ball, near-sphere, and convex at
+    # the default beta (folds no deeper than quad non-planarity), while
+    # Sloan's own suggested bounds visibly dent the surface.
+    for kind in ('SLOAN_I', 'SLOAN_II'):
+        v, f = build_gomboc_sloan(kind, 0.03, 128, 176)
         man, ne = _edge_manifold(f)
         chi = len(v) - ne + len(f)
         rmin = min(math.sqrt(p[0] ** 2 + p[1] ** 2 + p[2] ** 2) for p in v)
-        ok = man and chi == 2 and rmin > 0.1
+        dents = _reflex_edges(v, f, 1e-4)
+        v2, f2 = build_gomboc_sloan(kind, 0.15, 128, 176)
+        dents_big = _reflex_edges(v2, f2, 1e-4)
+        ok = man and chi == 2 and rmin > 0.1 and dents == 0 \
+            and dents_big > 0
         print(f"gomboc[{kind}]: V={len(v)} F={len(f)} manifold={man} "
-              f"chi={chi}(2) rmin={rmin:.3f} {'OK' if ok else 'BAD'}")
+              f"chi={chi}(2) rmin={rmin:.3f} dents@0.03={dents} "
+              f"dents@0.15={dents_big} {'OK' if ok else 'BAD'}")
         assert ok
