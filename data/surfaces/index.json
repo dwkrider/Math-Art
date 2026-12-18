@@ -79,8 +79,8 @@
     "swept",
     "topological"
   ],
-  "count": 473,
-  "implemented_count": 467,
+  "count": 474,
+  "implemented_count": 468,
   "entries": [
     {
       "slug": "alternating-fence-of-half-catenoids",
@@ -8123,6 +8123,40 @@
       "specimen_count": 0
     },
     {
+      "slug": "lawson-surface",
+      "name": "Lawson Surface",
+      "poly_degree": null,
+      "path": "surfaces/topological/lawson-surface.json",
+      "primary_family": "topological",
+      "families": [
+        "aperiodic",
+        "def-parametric",
+        "immersed",
+        "implemented",
+        "topological"
+      ],
+      "definition_mode": "parametric",
+      "has_approximation": false,
+      "curvature_condition": "none",
+      "periodicity_rank": 0,
+      "genus": null,
+      "genus_per_cell": null,
+      "orientable": null,
+      "ends": 0,
+      "embedding": "immersed",
+      "symmetry": {
+        "kind": "none",
+        "symbol": null,
+        "ita_number": null,
+        "order": null
+      },
+      "implemented": true,
+      "operator_ids": [
+        "mesh.topological_surface_add"
+      ],
+      "specimen_count": 0
+    },
+    {
       "slug": "leopold",
       "name": "Leopold",
       "poly_degree": 6,
@@ -15665,7 +15699,7 @@
     },
     {
       "slug": "triply-periodic-costa",
-      "name": "Triply Periodic Costa (Batista, exact fundamental piece, genus 5)",
+      "name": "Triply Periodic Costa (Batista, genus 5)",
       "poly_degree": null,
       "path": "surfaces/minimal-periodic/triply-periodic-costa.json",
       "primary_family": "minimal-periodic",
@@ -15701,7 +15735,7 @@
     },
     {
       "slug": "triply-periodic-horgan",
-      "name": "Triply Periodic Horgan Surface (exact fundamental piece, genus 5)",
+      "name": "Triply Periodic Horgan Surface (genus 5)",
       "poly_degree": null,
       "path": "surfaces/minimal-periodic/triply-periodic-horgan.json",
       "primary_family": "minimal-periodic",

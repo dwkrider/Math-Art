@@ -990,7 +990,20 @@ TPMS_EXACT_CELL_ROWS = frozenset({
     # opposite sides; see `lidinoid_assembly` on why only an index merge
     # can close such a seam, which across cells would need the S6-power
     # bookkeeping extended to the neighbour's copies).
-    'LIDINOID'})
+    'LIDINOID',
+    # The hexagonal and trigonal word cells: their lattice is not
+    # axis-aligned (60-degree in-plane vectors), so the bbox tiling
+    # could never lay them out and they shipped as one cell whatever
+    # the counts said.  `spec_word_tile` lays the block through the
+    # symmetry group instead -- R-II too, whose steps are long products
+    # of half-turns.
+    'CH', 'H2R', 'HT', 'TR', 'RII',
+    # Closed on declared walls (see their specs in `hexagonal`).
+    'TRIPLY_COSTA', 'TRIPLY_HORGAN', 'WEI_G4',
+    # The conjugate-Plateau rows tile through their mirror group
+    # (`plateau.conjugate_block`); the bbox tiling reached only two of
+    # GW's and T-Wp's three axes.
+    'GW_CONJ', 'TWP_CONJ', 'HT_HR_CONJ', 'TR_HT_CONJ', 'HR_TR_CONJ'})
 
 TPMS_EXACT = {
     'PGD': ("Schwarz P-Gyroid-D (exact, Bonnet angle)", _we_pgd.pgd_build),

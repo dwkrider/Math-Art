@@ -42,6 +42,9 @@
 # - G. Egan, "Klein's Quartic Curve",
 #   gregegan.net/SCIENCE/KleinQuartic/KleinQuartic.html -- tetrahedral
 #   realizations of the tilings and the dual heptagonal view.
+# - H. Blaine Lawson, "Complete Minimal Surfaces in S^3", Annals of
+#   Mathematics 92 (1970), 335-374 -- the tau_{m,k} family: a minimal
+#   torus or Klein bottle in the 3-sphere for every coprime pair.
 #
 
 import math
@@ -358,6 +361,137 @@ def build_sudanese_mobius(nu, nv):
             faces.append((i * stride + j, i * stride + j + 1,
                           (i + 1) * stride + j + 1, (i + 1) * stride + j))
     return V, faces
+
+
+# --------------------------------------------------------------------------
+# Lawson's tau_{m,k} family of minimal surfaces in S^3
+# --------------------------------------------------------------------------
+# Lawson (1970) showed that for coprime m, k the map
+#
+#     X(x, y) = (cos mx cos y, sin mx cos y, cos kx sin y, sin kx sin y)
+#
+# is a minimal immersion into the unit 3-sphere: its induced metric is
+# E = m^2 cos^2 y + k^2 sin^2 y, F = 0, G = 1, and it satisfies the
+# minimality equation  Laplace-Beltrami(X) = -2 X.  (1, 1) is the
+# Clifford torus; (1, 2) is the Klein bottle whose half is the Sudanese
+# band above.  Half a turn in x already closes the surface up, glued by
+# a rule that depends only on the parities of m and k:
+#
+#   m odd, k even:  X(x + pi, y) = X(x, pi - y)   -> Klein bottle
+#   m even, k odd:  X(x + pi, y) = X(x, -y)       -> Klein bottle
+#   m, k both odd:  X(x + pi, y) = X(x, y + pi)   -> torus
+#
+# The two Klein-bottle rules are reflections of y; the strip of y-width
+# pi centred on the reflection's fixed line is carried to itself, so it
+# closes up on its own into a Mobius band -- "half" the bottle, the
+# surface of Shiying Dong's crocheted tau = 5/2 piece (JMM 2027).
+
+def lawson_kind(m, k):
+    """'KLEIN' or 'TORUS' for coprime (m, k), by Lawson's parity rule."""
+    return 'TORUS' if (m % 2 == 1 and k % 2 == 1) else 'KLEIN'
+
+
+def lawson_point(m, k, x, y):
+    """Lawson's tau_{m,k} immersion into S^3 (arrays broadcast)."""
+    cy, sy = np.cos(y), np.sin(y)
+    return np.stack(np.broadcast_arrays(np.cos(m * x) * cy,
+                                        np.sin(m * x) * cy,
+                                        np.cos(k * x) * sy,
+                                        np.sin(k * x) * sy), axis=-1)
+
+
+def _lawson_pole(P4, puncture, m, k):
+    """Projection pole: the point of S^3 farthest from the surface, or,
+    when `puncture` is set, a point ON the surface (which projects to
+    infinity, opening punctures there)."""
+    if puncture:
+        return lawson_point(m, k, 0.0, math.pi / 4.0).ravel()
+    rng = np.random.default_rng(12345)
+    cand = rng.normal(size=(4000, 4))
+    cand /= np.linalg.norm(cand, axis=1, keepdims=True)
+    sample = P4[::max(1, len(P4) // 4000)]
+    worst = (cand @ sample.T).max(axis=1)     # closest approach, per pole
+    return cand[int(np.argmin(worst))]
+
+
+def stereographic_from(P4, pole):
+    """Project points of S^3 to R^3 from `pole` (unit 4-vector)."""
+    pole = np.asarray(pole, float)
+    # orthonormal basis of the hyperplane perpendicular to the pole
+    M = np.linalg.svd(pole[None, :])[2][1:]          # 3 x 4
+    d = 1.0 - P4 @ pole
+    with np.errstate(all='ignore'):
+        return (P4 @ M.T) / d[:, None]
+
+
+def build_lawson(m, k, nu, nv, half=False, puncture=False, clip=4.0):
+    """Mesh Lawson's tau_{m,k} in S^3, stereographically projected.
+
+    The x = pi row is glued back to x = 0 by index under the parity
+    rule, so the whole surface is genuinely closed (chi 0) and the
+    Mobius half has exactly one boundary circle.  With `puncture` the
+    pole sits on the surface; faces that run off beyond `clip` times
+    the median radius are dropped, leaving the punctures open.
+
+    Returns (verts, faces, kind) with kind 'KLEIN', 'TORUS' or 'MOBIUS'.
+    """
+    m, k = int(m), int(k)
+    if m < 1 or k < 1 or math.gcd(m, k) != 1:
+        raise ValueError("Lawson's surfaces need coprime m, k >= 1")
+    kind = lawson_kind(m, k)
+    if half and kind == 'TORUS':
+        half = False                     # no invariant half-strip exists
+    nu = max(8, int(nu))
+    if half:
+        nh = max(2, int(nv) // 2)
+        y0 = 0.0 if m % 2 == 1 else -math.pi / 2.0
+        y = y0 + math.pi * np.arange(nh + 1) / nh
+        ny, stride = nh + 1, nh + 1
+        def glue(j):                     # reflection fixing the strip
+            return nh - j
+    else:
+        nv = max(4, int(nv) + int(nv) % 2)
+        y = TAU * np.arange(nv) / nv
+        ny, stride = nv, nv
+        if kind == 'TORUS':
+            def glue(j):
+                return (j + nv // 2) % nv
+        elif m % 2 == 1:
+            def glue(j):
+                return (nv // 2 - j) % nv
+        else:
+            def glue(j):
+                return (-j) % nv
+    x = math.pi * np.arange(nu) / nu
+    P4 = lawson_point(m, k, x[:, None], y[None, :]).reshape(-1, 4)
+    pole = _lawson_pole(P4, puncture, m, k)
+    V = stereographic_from(P4, pole)
+
+    def vid(i, j):
+        if i == nu:
+            return glue(j)
+        return i * stride + j
+
+    faces = []
+    jmax = ny - 1 if half else ny
+    for i in range(nu):
+        for j in range(jmax):
+            j2 = j + 1 if half else (j + 1) % ny
+            faces.append((vid(i, j), vid(i, j2), vid(i + 1, j2),
+                          vid(i + 1, j)))
+    if puncture:
+        r = np.linalg.norm(V, axis=1)
+        ok = np.isfinite(r)
+        lim = clip * float(np.median(r[ok]))
+        good = ok & (r < lim)
+        faces = [f for f in faces if all(good[v] for v in f)]
+        used = np.zeros(len(V), dtype=bool)
+        for f in faces:
+            used[list(f)] = True
+        remap = np.cumsum(used) - 1
+        V = V[used]
+        faces = [tuple(int(remap[v]) for v in f) for f in faces]
+    return V, faces, ('MOBIUS' if half else kind)
 
 
 def _rp2_quotient(nu, nv, fn, theta_offset):
@@ -1931,6 +2065,79 @@ def _selftest():
           "handedness 168 + 168 checkerboarded; tetrahedral orbits "
           "8 corner + 48 edge triangles, corners on 3-fold axes; "
           "Petrie polygon = 8 chained edges %s"
+          % ('OK' if not bad else 'FAIL ' + ','.join(bad)))
+
+    # Lawson's tau_{m,k}: minimal in S^3 (Laplace-Beltrami X = -2X,
+    # checked by second differences on the exact parametrization),
+    # closed with chi 0, non-orientable exactly when Lawson's parity
+    # rule says Klein bottle, and the Mobius half has one boundary loop.
+    bad = []
+    rng = np.random.default_rng(3)
+    h = 1e-4
+    for m, k in ((1, 1), (1, 2), (3, 2), (5, 2), (2, 3), (3, 5)):
+        X = lambda a, b: lawson_point(m, k, a, b)
+        sE = lambda b: np.sqrt(m * m * np.cos(b) ** 2 + k * k * np.sin(b) ** 2)
+        worst = 0.0
+        for _ in range(20):
+            x, y = rng.uniform(0.0, TAU, 2)
+            xx = (X(x + h, y) - 2 * X(x, y) + X(x - h, y)) / h ** 2
+            yy = (sE(y + h / 2) * (X(x, y + h) - X(x, y))
+                  - sE(y - h / 2) * (X(x, y) - X(x, y - h))) / h ** 2
+            lb = (xx / sE(y) + yy) / sE(y)
+            worst = max(worst, float(np.abs(lb + 2 * X(x, y)).max()))
+        if worst > 1e-5:
+            bad.append('(%d,%d) not minimal: %.1e' % (m, k, worst))
+        for half in (False, True):
+            V, F, kind = build_lawson(m, k, 64, 32, half=half)
+            cnt = edge_face_counts(F)
+            nb = sum(1 for c in cnt.values() if c == 1)
+            if any(c > 2 for c in cnt.values()):
+                bad.append('(%d,%d) non-manifold' % (m, k))
+            if len(V) - len(cnt) + len(F) != 0:
+                bad.append('(%d,%d,%s) chi' % (m, k, half))
+            conflicts = len(winding_conflict_edges(F))
+            if kind == 'TORUS' and (nb or conflicts):
+                bad.append('(%d,%d) torus not closed/orientable' % (m, k))
+            if kind == 'KLEIN' and (nb or not conflicts):
+                bad.append('(%d,%d) Klein not closed/non-orientable'
+                           % (m, k))
+            if kind == 'MOBIUS':
+                adj = defaultdict(list)
+                for (a, b), c in cnt.items():
+                    if c == 1:
+                        adj[a].append(b)
+                        adj[b].append(a)
+                seen, loops = set(), 0
+                for s0 in adj:
+                    if s0 in seen:
+                        continue
+                    loops += 1
+                    stack = [s0]
+                    while stack:
+                        u = stack.pop()
+                        if u not in seen:
+                            seen.add(u)
+                            stack.extend(adj[u])
+                if loops != 1:
+                    bad.append('(%d,%d) Mobius has %d boundary loops'
+                               % (m, k, loops))
+            if not np.all(np.isfinite(V)):
+                bad.append('(%d,%d) non-finite' % (m, k))
+        want = 'TORUS' if (m % 2 and k % 2) else 'KLEIN'
+        if lawson_kind(m, k) != want:
+            bad.append('(%d,%d) parity rule' % (m, k))
+    # punctured projection drops the faces at infinity but stays finite
+    V, F, _ = build_lawson(3, 2, 96, 48, puncture=True)
+    if not np.all(np.isfinite(V)) or len(F) >= 96 * 48:
+        bad.append('punctured projection did not open a hole')
+    try:
+        build_lawson(2, 4, 16, 8)
+        bad.append('(2,4) should be rejected')
+    except ValueError:
+        pass
+    ok &= not bad
+    print("topology: Lawson tau(m,k) minimal (LB X = -2X), closed chi 0, "
+          "Klein/torus by parity, Mobius halves one boundary loop %s"
           % ('OK' if not bad else 'FAIL ' + ','.join(bad)))
 
     print("RESULT:", "OK" if ok else "FAIL")

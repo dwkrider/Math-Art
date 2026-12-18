@@ -95,6 +95,15 @@
 # tile's arms, a checkerboard variant that flips the two-tone on
 # alternating tiles, and concentric ring banding.
 #
+# Perfect colorings.  With Color By = Perfect Coloring the tiles take k
+# colors that every symmetry of the tiling permutes: a homomorphism of
+# the triangle group (or of its rotation subgroup) onto a transitive
+# group of colour permutations, found by patterns.colour_symmetry.  A
+# whole tile keeps one colour only when its stabilizer fixes a colour,
+# so the famous five-colour (5,4) patterns split each tile into its
+# kites -- one per stabilizer element -- and colour those, which is how
+# Dunham and Shier colour their fish.
+#
 # Color is by side count, tile type, uniform, or PARITY.  Parity is
 # the classic alternating two-tone: the faces are 2-colored so the
 # color flips across every shared edge (a proper 2-coloring of the
@@ -117,6 +126,11 @@
 #   inside the faces of regular hyperbolic tilings by iterating
 #   inscribed regular and star polygons, with the alternating two-tone
 #   and checkerboard colourings the Spidron Fill modes reproduce.
+# - Douglas Dunham, "Artistic Patterns in Hyperbolic Geometry", Bridges
+#   1999, pp. 239-249; and Glenn R. Laigo, Ia Kristine D. Puzon and Ma.
+#   Louise Antonette N. De Las Penas, "Coxeter Groups in Colored Tilings
+#   and Patterns", Bridges 2008, pp. 311-318 -- perfect colourings of
+#   triangle-group tilings.
 # - Daniel Erdely, "Some Surprising New Properties of the Spidrons",
 #   Bridges 2005 Conference Proceedings, pp. 179-186 -- the original
 #   (Euclidean) spidron figure the fill generalises.
@@ -142,22 +156,26 @@ import numpy as np
 
 try:
     from .patterns import common as pc
+    from .patterns import colour_symmetry as csym
+    from .patterns import halftone as _ht
     from . import tiling_generator as tg
     from . import spidron_math as sm
 except Exception:                       # legacy single-file / CLI use
     from patterns import common as pc
+    from patterns import colour_symmetry as csym
+    from patterns import halftone as _ht
     import tiling_generator as tg
     import spidron_math as sm
 # The mathematics lives in the sibling `hyperbolic` engine package;
 # this module is the Blender layer over it.
 try:
-    from .hyperbolic.tilings import (FORM_ITEMS, _kind_for, _slab_cell,
+    from .hyperbolic.tilings import (FORM_ITEMS, face_corners, snub_corners, _kind_for, _slab_cell,
                                          build_surface_cells, build_uniform,
                                          tiling_faces, _parity_colors,
                                          _to_klein, _to_poincare,
                                          _normalize_h)
 except ImportError:  # flat import outside the package
-    from hyperbolic.tilings import (FORM_ITEMS, _kind_for, _slab_cell,
+    from hyperbolic.tilings import (FORM_ITEMS, face_corners, snub_corners, _kind_for, _slab_cell,
                                         build_surface_cells, build_uniform,
                                         tiling_faces, _parity_colors,
                                         _to_klein, _to_poincare,
@@ -482,7 +500,8 @@ _FLAT = {'POINCARE', 'KLEIN'}
 if _IN_BLENDER:
 
     class MESH_OT_hyperbolic_tiling_add(bpy.types.Operator,
-                                        AddObjectHelper):
+                                        AddObjectHelper,
+                                        _ht.HalftoneProps):
         """Add a hyperbolic tiling: any Wythoff form on a (p,q,r)
         triangle group, as a flat disk or a curved 3D surface"""
         bl_idname = "mesh.hyperbolic_tiling_add"
@@ -555,9 +574,34 @@ if _IN_BLENDER:
                     "Classic two-tone by reflection-word parity; "
                     "alternates cleanly only for even q (bipartite), "
                     "shows a frustration seam for odd q"),
+                   ('SYMMETRY', "Perfect Coloring",
+                    "Colors that every symmetry of the tiling permutes "
+                    "(a homomorphism of the triangle group onto a "
+                    "group of color permutations)"),
                    ('UNIFORM', "Uniform", "A single material")],
             default='SIDES',
             description="How the tiles are colored")
+        colors: IntProperty(
+            name="Colors", default=5, min=2, max=7,
+            description="How many colors the perfect coloring uses")
+        coloring: IntProperty(
+            name="Coloring", default=1, min=1, max=99,
+            description="Which of the perfect colorings with this many "
+                        "colors to use")
+        rotations_only: BoolProperty(
+            name="Rotations Only", default=False,
+            description="Ask only the rotations to permute the colors, "
+                        "not the reflections. This allows chiral "
+                        "colorings, such as five-colour (5,4) fish "
+                        "patterns")
+        split_tiles: BoolProperty(
+            name="Split Tiles", default=True,
+            description="Cut each tile into kites, one per symmetry "
+                        "fixing its centre, and color each kite. A "
+                        "whole tile can keep one color only when its "
+                        "own symmetries fix that color, which rules "
+                        "out many colorings (a pentagon cannot keep one "
+                        "of five)")
         hide_off_parity: BoolProperty(
             name="Hide Off-Parity Tiles", default=False,
             description="In Parity color mode, omit the 'off' (second) "
@@ -600,6 +644,35 @@ if _IN_BLENDER:
                             (self.p, self.q, self.r))
                 return {'CANCELLED'}
             label = dict((k, v) for k, v, _ in FORM_ITEMS)[self.form]
+            colouring, note = None, None
+            if self.color_by == 'SYMMETRY':
+                if self.spidron:
+                    self.report({'ERROR'},
+                                "Perfect Coloring does not apply to "
+                                "spidrons")
+                    return {'CANCELLED'}
+                # the snub has no mirrors: only its rotations can
+                # permute the colours, so its colourings are chiral
+                snub = self.form == 'SNUB'
+                corners = () if self.split_tiles else (
+                    snub_corners(self.r) if snub else
+                    face_corners(self.form, self.p, self.q, self.r))
+                cols = csym.triangle_colourings(
+                    self.p, self.q, self.r, int(self.colors),
+                    bool(self.rotations_only) or snub, corners)
+                if not cols:
+                    self.report({'ERROR'},
+                                "(%d,%d,%d) has no perfect coloring with "
+                                "%d colors%s" % (
+                                    self.p, self.q, self.r, self.colors,
+                                    "" if self.split_tiles else
+                                    " that keeps whole tiles; try Split "
+                                    "Tiles"))
+                    return {'CANCELLED'}
+                i = max(0, min(self.coloring - 1, len(cols) - 1))
+                colouring = cols[i]
+                note = "coloring %d of %d with %d colors" % (
+                    i + 1, len(cols), self.colors)
             name = "Hyperbolic %s (%d,%d,%d)" % (
                 label, self.p, self.q, self.r)
             try:
@@ -622,7 +695,8 @@ if _IN_BLENDER:
                 elif self.model in _FLAT:
                     polys, sides, parities = build_uniform(
                         self.p, self.q, self.r, self.form, self.model,
-                        self.depth, self.max_tiles)
+                        self.depth, self.max_tiles, colouring=colouring,
+                        split=self.split_tiles)
                     if not polys:
                         self.report({'ERROR'}, "no tiles generated")
                         return {'CANCELLED'}
@@ -643,9 +717,15 @@ if _IN_BLENDER:
                     # (where edge subdivision inflates len(poly)).
                     mats = [_kind_for(s, pa, self.color_by)
                             for s, pa in zip(sides, parities)]
+                    try:
+                        halftone = self.halftone_scales()
+                    except ValueError as err:
+                        self.report({'ERROR'}, str(err))
+                        return {'CANCELLED'}
                     cells = tg.cells_from_polys(
                         lambda a, b: (polys, mats), 1, 1, 'TYPE',
-                        self.margin, self.height, trim=False)
+                        self.margin, self.height, trim=False,
+                        halftone=halftone)
                     if self.backing and not self.separate:
                         cells.append(_slab_cell(1.0, self.base, 1))
                 else:
@@ -659,7 +739,8 @@ if _IN_BLENDER:
                         self.depth, self.max_tiles, self.color_by,
                         self.thickness, self.y_cap,
                         hide_off=(self.color_by == 'PARITY'
-                                  and self.hide_off_parity))
+                                  and self.hide_off_parity),
+                        colouring=colouring, split=self.split_tiles)
             except ValueError as err:
                 self.report({'ERROR'}, str(err))
                 return {'CANCELLED'}
@@ -672,7 +753,9 @@ if _IN_BLENDER:
                 self.report({'ERROR'}, "no tiling generated")
                 return {'CANCELLED'}
             obj["math_art_pattern"] = True
-            if obj.type == 'MESH':
+            if note:
+                self.report({'INFO'}, "%s: %s" % (label, note))
+            elif obj.type == 'MESH':
                 self.report({'INFO'}, "%s  V=%d F=%d" %
                             (label, len(obj.data.vertices),
                              len(obj.data.polygons)))
@@ -700,12 +783,19 @@ if _IN_BLENDER:
                 lay.prop(self, 'color_by')
                 if self.color_by == 'PARITY':
                     lay.prop(self, 'hide_off_parity')
+                elif self.color_by == 'SYMMETRY':
+                    lay.prop(self, 'colors')
+                    lay.prop(self, 'coloring')
+                    lay.prop(self, 'rotations_only')
+                    lay.prop(self, 'split_tiles')
             if self.model in _FLAT:
                 lay.prop(self, 'margin')
                 lay.prop(self, 'height')
                 lay.prop(self, 'backing')
                 if self.backing:
                     lay.prop(self, 'base')
+                if not spid:
+                    self.draw_halftone(lay)
             else:
                 lay.prop(self, 'thickness')
                 if self.model == 'PSEUDOSPHERE':
@@ -1019,6 +1109,71 @@ def _selftest():
     print("checkerboard flips the two-tone on %d/%d triangles  %s"
           % (diff, len(ma_), "OK" if good else "BAD"))
     all_ok = all_ok and spid_ok
+
+    # Perfect colorings, checked geometrically: reflecting the coloured
+    # tiling in each mirror of the fundamental triangle must carry every
+    # piece onto a piece whose colour is the permuted colour.  This
+    # checks the word bookkeeping (faces, pieces, the chiral pairing)
+    # against the actual geometry, not against the algebra.
+    from .hyperbolic.tilings import (symmetry_faces, fundamental_domain
+                                     as _fd, _reflections as _refl)
+    sym_ok = True
+    for (p_, q_, form, k, chiral, split) in (
+            (5, 4, 'REGULAR', 5, False, True),
+            (5, 4, 'REGULAR', 5, True, True),
+            (4, 6, 'REGULAR', 3, False, False),
+            (4, 6, 'REGULAR', 6, True, False),
+            (4, 5, 'OMNITRUNCATED', 5, False, True),
+            # the snub has only rotations: chiral colourings, whole
+            # tiles where the rotations fix a colour, else split
+            (5, 4, 'SNUB', 5, True, True),
+            (5, 4, 'SNUB', 6, True, False),
+            (5, 5, 'SNUB', 6, True, False)):
+        corners = () if split else (
+            snub_corners(2) if form == 'SNUB'
+            else face_corners(form, p_, q_, 2))
+        cols = csym.triangle_colourings(p_, q_, 2, k, chiral, corners)
+        if not cols:
+            print("perfect (%d,%d) %s k=%d: no coloring  BAD"
+                  % (p_, q_, form, k))
+            sym_ok = False
+            continue
+        col = cols[0]
+        faces = symmetry_faces(p_, q_, 2, form, 9, 3000, col, split)
+        cent = {}
+        for fp, _n, c in faces:
+            key = tuple(np.round(_to_klein(_normalize_h(np.sum(fp, 0))),
+                                 4))
+            cent[key] = c
+        refl = _refl(_fd(p_, q_, 2)[0])
+        gens = list(range(3))
+        if chiral:                       # rotations a = r0 r1, b = r1 r2
+            mats = [refl[0] @ refl[1], refl[1] @ refl[2]]
+            perms = list(col.gens)
+        else:
+            mats, perms = refl, list(col.gens)
+        checked = wrong = 0
+        for fp, _n, c in faces:
+            ctr = _normalize_h(np.sum(fp, 0))
+            if np.hypot(*_to_klein(ctr)) > 0.9:
+                continue
+            for M, pm in zip(mats, perms):
+                img = _normalize_h(np.sum([M @ v for v in fp], 0))
+                key = tuple(np.round(_to_klein(img), 4))
+                if key not in cent:
+                    continue
+                checked += 1
+                if cent[key] != pm[c]:
+                    wrong += 1
+        used = len({c for _fp, _n, c in faces})
+        good = checked >= 10 and wrong == 0 and used == k
+        sym_ok = sym_ok and good
+        print("perfect (%d,%d) %s k=%d %s%s: %d colourings, %d moves "
+              "checked, %d wrong, %d colours  %s"
+              % (p_, q_, form, k, "chiral" if chiral else "full",
+                 " split" if split else "", len(cols), checked, wrong,
+                 used, "OK" if good else "BAD"))
+    all_ok = all_ok and sym_ok
 
     print("RESULT:", "OK" if all_ok else "BAD")
     assert all_ok

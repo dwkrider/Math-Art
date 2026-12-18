@@ -183,6 +183,10 @@ except ImportError:  # flat import outside the package
 # ==========================================================================
 
 try:
+    from . import fast_mesh as _fm
+except ImportError:  # flat import outside the package
+    import fast_mesh as _fm
+try:
     import bpy
     from bpy.props import (IntProperty, FloatProperty, EnumProperty,
                            BoolProperty, StringProperty)
@@ -233,12 +237,13 @@ if _IN_BLENDER:
         return (1.0 - t) * min(1.0, base_alpha + 0.55) + t * base_alpha
 
     def _new_object(context, name, verts, faces, smooth=True):
-        me = bpy.data.meshes.new(name)
-        me.from_pydata([tuple(v) for v in np.asarray(verts)], [],
-                       [tuple(int(i) for i in f) for f in faces])
+        # bulk arrays, not from_pydata's per-face tuples (see fast_mesh)
+        me = _fm.new_mesh(name, verts, faces)
         me.validate(clean_customdata=True)
-        me.polygons.foreach_set('use_smooth',
-                                [smooth] * len(me.polygons))
+        if smooth:
+            me.shade_smooth()
+        else:
+            me.shade_flat()
         me.update()
         obj = bpy.data.objects.new(name, me)
         context.collection.objects.link(obj)
@@ -391,7 +396,7 @@ if _IN_BLENDER:
                             "probability")
                 return {'CANCELLED'}
 
-            faces = [tuple(int(i) for i in t) for t in tris]
+            faces = np.asarray(tris, dtype=np.int64)
             nsurf = len(faces)
             if (self.mode == 'MOLECULAR' and self.skeleton
                     and info.get('centres')):
@@ -499,7 +504,8 @@ if _IN_BLENDER:
             off = len(verts)
             self._verts = np.vstack([verts,
                                      np.asarray(sv, dtype=float)])
-            return faces + [tuple(off + i for i in f) for f in sf]
+            return ([tuple(f) for f in np.asarray(faces).tolist()]
+                    + [tuple(off + i for i in f) for f in sf])
 
         def draw(self, context):
             lay = self.layout

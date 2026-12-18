@@ -155,20 +155,28 @@ def enumerate_group(refl, corners, depth, max_tiles):
     """BFS over reflection words.  Returns the list of distinct group
     elements (3x3 matrices), pruned by the rounded ambient centroid of
     the image of the fundamental triangle."""
+    return enumerate_group_words(refl, corners, depth, max_tiles)[0]
+
+
+def enumerate_group_words(refl, corners, depth, max_tiles):
+    """As `enumerate_group`, plus the reflection word (a tuple of mirror
+    indices, M = R[w0] R[w1] ...) that reached each element.  A colour
+    symmetry needs the word: it is what a homomorphism acts on."""
     cen0 = corners.mean(axis=0)
-    elems, seen = [], set()
-    queue = deque([(np.eye(3), 0)])
+    elems, words, seen = [], [], set()
+    queue = deque([(np.eye(3), ())])
     while queue and len(elems) < max_tiles:
-        M, d = queue.popleft()
+        M, w = queue.popleft()
         key = tuple(np.round(M @ cen0, 6))
         if key in seen:
             continue
         seen.add(key)
         elems.append(M)
-        if d < depth:
-            for R in refl:
-                queue.append((M @ R, d + 1))
-    return elems
+        words.append(w)
+        if len(w) < depth:
+            for i, R in enumerate(refl):
+                queue.append((M @ R, w + (i,)))
+    return elems, words
 
 
 def _dihedral(Ri, Rj):
@@ -246,20 +254,23 @@ def _local_faces(normals, corners, refl, seed, rings, orders):
     return out
 
 
-def uniform_faces(p, q, r, form, depth, max_tiles):
+def uniform_faces(p, q, r, form, depth, max_tiles, meta=None):
     """All faces of the uniform tiling: a list of (ordered hyperboloid
     corner points, side count).  Each face is emitted once, keyed by
-    corner type and projected centre."""
+    corner type and projected centre.  Pass a list as `meta` to receive,
+    parallel to the faces, (g, word, corner) -- the group element that
+    carries the base face to this one, its reflection word, and the
+    corner of the fundamental triangle the face is centred on."""
     normals, corners = fundamental_domain(p, q, r)
     refl = _reflections(normals)
     seed = compute_seed(normals, FORM_RINGS[form])
     orders = (p, q, r)
     local = _local_faces(normals, corners, refl, seed,
                          FORM_RINGS[form], orders)
-    group = enumerate_group(refl, corners, depth, max_tiles)
+    group, words = enumerate_group_words(refl, corners, depth, max_tiles)
 
     faces, seen = [], set()
-    for g in group:
+    for g, word in zip(group, words):
         parity = 0 if np.linalg.det(g) > 0.0 else 1
         for cidx in range(3):
             if local[cidx] is None:
@@ -272,6 +283,154 @@ def uniform_faces(p, q, r, form, depth, max_tiles):
                 continue
             seen.add(key)
             faces.append((fp, nsides, parity))
+            if meta is not None:
+                meta.append((g, word, cidx))
+    return faces
+
+
+def face_corners(form, p, q, r):
+    """The corners of the fundamental triangle that carry a face in this
+    Wythoff form (a corner with no ringed mirror is a vertex; an order-2
+    corner with one ringed mirror is a degenerate edge)."""
+    rings = FORM_RINGS[form]
+    out = []
+    for cidx, ((mi, mj), slot) in enumerate(_CORNERS):
+        active = len({mi, mj} & rings)
+        if active == 0 or (active == 1 and (p, q, r)[slot] == 2):
+            continue
+        out.append(cidx)
+    return tuple(out)
+
+
+def _pieces(normals, corners, refl, seed, cidx):
+    """The face centred at corner `cidx`, cut into one piece per element
+    h of the corner's dihedral stabilizer: h applied to the kite
+    (centre, mid of s and R_i s, s, mid of s and R_j s), which is a
+    triangle when the seed lies on one of the two mirrors.  Returns
+    [(points, h_word)]."""
+    (mi, mj), _slot = _CORNERS[cidx]
+    c = corners[cidx]
+
+    def mid(a, b):
+        if np.allclose(a, b, atol=1e-9):
+            return a
+        return _normalize_h(a + b)
+    kite = [c, mid(seed, refl[mi] @ seed), seed,
+            mid(seed, refl[mj] @ seed)]
+    piece = [kite[0]]
+    for v in kite[1:]:
+        if not np.allclose(v, piece[-1], atol=1e-9) and \
+                not np.allclose(v, piece[0], atol=1e-9):
+            piece.append(v)
+    out, seen = [], set()
+    queue = deque([(np.eye(3), ())])
+    while queue:
+        M, w = queue.popleft()
+        key = tuple(np.round(M.flatten(), 6))
+        if key in seen or len(seen) > 500:
+            continue
+        seen.add(key)
+        out.append(([_normalize_h(M @ v) for v in piece], w))
+        for i in (mi, mj):
+            queue.append((M @ refl[i], w + (i,)))
+    return out
+
+
+def symmetry_faces(p, q, r, form, depth, max_tiles, colouring,
+                   split=False):
+    """Faces of the uniform tiling coloured by a perfect colouring
+    (patterns.colour_symmetry.TriangleColouring): a list of (points,
+    nsides, colour).  With `split` each face is cut into its pieces, one
+    per element of its stabilizer, and every piece takes its own
+    colour."""
+    if form == 'SNUB':
+        return snub_symmetry_faces(p, q, r, depth, max_tiles, colouring,
+                                   split)
+    meta = []
+    faces = uniform_faces(p, q, r, form, depth, max_tiles, meta)
+    if not split:
+        return [(fp, n, colouring.colour(word, cidx))
+                for (fp, n, _pa), (_g, word, cidx) in zip(faces, meta)]
+    normals, corners = fundamental_domain(p, q, r)
+    refl = _reflections(normals)
+    seed = compute_seed(normals, FORM_RINGS[form])
+    local = {}
+    out = []
+    for (_fp, n, _pa), (g, word, cidx) in zip(faces, meta):
+        if cidx not in local:
+            local[cidx] = _pieces(normals, corners, refl, seed, cidx)
+        for pts, hw in local[cidx]:
+            out.append(([_normalize_h(g @ v) for v in pts], n,
+                         colouring.colour(word + hw, cidx)))
+    return out
+
+
+def snub_corners(r):
+    """The corners of the fundamental triangle that carry a face of the
+    snub: the p- and q-gon centres, and the r-gon centre unless r = 2
+    (where that face degenerates to an edge)."""
+    return (0, 1, 2) if r >= 3 else (0, 1)
+
+
+def snub_symmetry_faces(p, q, r, depth, max_tiles, colouring,
+                        split=False):
+    """The snub sr{p,q} coloured by a CHIRAL perfect colouring (its only
+    symmetries are the rotations): a list of (points, nsides, colour).
+
+    Built exactly as `snub_faces`, keeping the reflection word of every
+    rotation g that lays a face (an even word, so the chiral colouring
+    acts on it directly).  A p-, q- or r-gon is centred on corner 0, 1
+    or 2 and takes the colour its stabilizer fixes, carried round by g;
+    a snub triangle has no stabilizer, so it takes g's image of colour
+    0.  With `split` a polygon is cut into one triangle per rotation
+    about its centre -- piece j is the j-th power of that rotation
+    applied to piece 0 -- and every piece is coloured by its own word,
+    which lets colourings whose rotations fix no colour be drawn."""
+    normals, corners = fundamental_domain(p, q, r)
+    refl = _reflections(normals)
+    R0, R1, R2 = refl
+    rots = [(R0 @ R1, (0, 1), p), (R1 @ R2, (1, 2), q),
+            (R2 @ R0, (2, 0), r)]
+    seed = compute_seed(normals, FORM_RINGS['OMNITRUNCATED'])
+
+    templates = []          # (ring, nsides, corner or None, step, n)
+    for cidx in snub_corners(r):
+        rot, step, n = rots[cidx]
+        ring = [_normalize_h(np.linalg.matrix_power(rot, k) @ seed)
+                for k in range(n)]
+        templates.append((ring, n, cidx, step))
+    rot_a_inv = np.linalg.matrix_power(rots[0][0], p - 1)
+    tri = [seed, _normalize_h(rot_a_inv @ seed),
+           _normalize_h(rots[1][0] @ seed)]
+    templates.append((_order_ring(tri), 3, None, None))
+
+    elems, words = enumerate_group_words(refl, corners, depth, max_tiles)
+    faces, seen = [], set()
+
+    def emit(pts, nsides, colour, tag):
+        centre = np.mean([_to_klein(v) for v in pts], axis=0)
+        key = (tag,) + tuple(np.round(centre, 6))
+        if key in seen:
+            return
+        seen.add(key)
+        faces.append((pts, nsides, colour))
+
+    for g, w in zip(elems, words):
+        if len(w) % 2:
+            continue                       # a reflection: not in the snub
+        for tidx, (ring, n, cidx, step) in enumerate(templates):
+            if cidx is None:
+                emit([_normalize_h(g @ v) for v in ring], n,
+                     colouring.image(w)[0], tidx)
+            elif not split:
+                emit([_normalize_h(g @ v) for v in _order_ring(ring)], n,
+                     colouring.colour(w, cidx), tidx)
+            else:
+                c = corners[cidx]
+                for j in range(n):
+                    piece = [c, ring[j], ring[(j + 1) % n]]
+                    emit([_normalize_h(g @ v) for v in piece], n,
+                         colouring.image(w + step * j)[0], (tidx, 'piece'))
     return faces
 
 
@@ -403,7 +562,8 @@ def _face_boundary(fp, model, edge_samples):
 
 
 def build_uniform(p, q, r, form, model='POINCARE', depth=12,
-                  max_tiles=8000, edge_samples=8):
+                  max_tiles=8000, edge_samples=8, colouring=None,
+                  split=False):
     """Build (polys, sides, parities) for a FLAT disk model (KLEIN or
     POINCARE).
 
@@ -411,10 +571,17 @@ def build_uniform(p, q, r, form, model='POINCARE', depth=12,
                 face (straight-edged in KLEIN, geodesic-subdivided in
                 POINCARE)
     sides    -- parallel list of side counts (the face's true polygon)
-    parities -- parallel list of 0/1 reflection-word parities
+    parities -- parallel list of 0/1 reflection-word parities, or the
+                colours of `colouring` (a perfect colouring; `split`
+                cuts each face into one piece per stabilizer element)
     """
-    faces = tiling_faces(p, q, r, form, depth, max_tiles)
-    colors = _parity_colors(faces)
+    if colouring is not None:
+        faces = symmetry_faces(p, q, r, form, depth, max_tiles,
+                               colouring, split)
+        colors = [c for _fp, _n, c in faces]
+    else:
+        faces = tiling_faces(p, q, r, form, depth, max_tiles)
+        colors = _parity_colors(faces)
     proj = _to_klein if model == 'KLEIN' else _to_poincare
     polys, sides, parities = [], [], []
     for i, (fp, nsides, _par) in enumerate(faces):
@@ -477,7 +644,7 @@ def _kind_for(nsides, parity, color_by):
     reflection-word parity."""
     if color_by == 'UNIFORM':
         return 0
-    if color_by == 'PARITY':
+    if color_by in ('PARITY', 'SYMMETRY'):
         return int(parity)
     if color_by == 'TYPE':
         return int(nsides)
@@ -637,14 +804,19 @@ def _slab_cell(radius, base, kind, seg=128):
 
 def build_surface_cells(p, q, r, form, model, depth, max_tiles,
                         color_by='SIDES', thickness=0.0, y_cap=6.0,
-                        edge_samples=8, hide_off=False):
+                        edge_samples=8, hide_off=False, colouring=None,
+                        split=False):
     """Per-tile 3D cells for a curved surface model (HEMISPHERE or
     PSEUDOSPHERE).  Each face is projected onto the surface and fanned
     from its centre; PSEUDOSPHERE tiles crossing the seam / rim / cusp
     are dropped.  With hide_off (Parity mode only) the 'off' parity
     class is skipped."""
     normals, corners = fundamental_domain(p, q, r)
-    faces = tiling_faces(p, q, r, form, depth, max_tiles)
+    if colouring is not None:
+        faces = symmetry_faces(p, q, r, form, depth, max_tiles,
+                               colouring, split)
+    else:
+        faces = tiling_faces(p, q, r, form, depth, max_tiles)
     # Snap shared corners to identical vectors BEFORE the geodesic edge
     # subdivision, so adjacent tiles sample the same edge and join with
     # no cracks on the curved surface.

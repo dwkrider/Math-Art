@@ -23,6 +23,11 @@
 # mirrors -- are rigid: `shape` moves nothing.  Every other type here
 # has one or more deformable edges.
 #
+# Perfect colorings: the tiles can be colored so that every symmetry of
+# the tiling permutes the colors -- by the cosets of a subgroup with as
+# many cosets as colors (patterns.colour_symmetry, given each tiling's
+# own lattice and coset representatives).
+#
 # Part of the Pattern Engine (see the `patterns` package).
 #
 # References:
@@ -35,6 +40,9 @@
 #   Kaplan, "Introductory Tiling Theory for Computer Graphics" (2009)
 #   and the "Tactile" isohedral-tiling library -- algorithmic edge
 #   deformation.
+# - Ma. Louise Antonette N. De Las Penas, "On the Construction of
+#   Colored Plane Crystallographic Patterns", Bridges 2001, pp. 181-191
+#   -- colourings from the cosets of a subgroup of index k.
 
 bl_info = {
     "name": "Isohedral Tiling",
@@ -52,9 +60,11 @@ import numpy as np
 
 try:
     from .patterns import common as pc
+    from .patterns import colour_symmetry as csym
     from . import tiling_generator as tg
 except Exception:
     from patterns import common as pc
+    from patterns import colour_symmetry as csym
     import tiling_generator as tg
 
 
@@ -386,28 +396,60 @@ def _deform_proto(proto, pairs, mirrors, shape, samples=6):
 
 
 def _lattice(b1, b2, cosets, nx, ny):
+    """(M, gi, i, j) for every copy T(i b1 + j b2) cosets[gi]."""
     out = []
     for i in range(nx):
         for j in range(ny):
             t = pc.T(i * b1[0] + j * b2[0], i * b1[1] + j * b2[1])
             for gi, c in enumerate(cosets):
-                out.append((t @ c, gi))
+                out.append((t @ c, gi, i, j))
     return out
 
 
-def build_patch(name, nx, ny, shape):
+def build_patch(name, nx, ny, shape, coloring=None):
     """Build an isohedral tiling patch: (polys, types).  A deformed
     prototile is replicated by the tiling's full symmetry over an
-    nx x ny lattice block; `types` is the coset (orbit) index per tile."""
+    nx x ny lattice block; `types` is the coset (orbit) index per tile,
+    or its color under `coloring` (from perfect_coloring)."""
     label, note, b1, b2, cosets, proto = _DEFS[name]()
     cands = _neighbours(b1, b2, cosets)
     pairs, mirrors, _ = _pairings(proto, cands)
     ring = _deform_proto(proto, pairs, mirrors, shape)
     polys, types = [], []
-    for M, gi in _lattice(b1, b2, cosets, nx, ny):
+    for M, gi, i, j in _lattice(b1, b2, cosets, nx, ny):
         polys.append(pc.apply(M, ring))
-        types.append(gi)
+        types.append(coloring.colour(i, j, gi) if coloring is not None
+                     else gi)
     return polys, types
+
+
+_COLORINGS = {}
+
+
+def perfect_colorings(name, colors):
+    """Every perfect coloring of tiling `name` with `colors` colors."""
+    key = (name, int(colors))
+    if key not in _COLORINGS:
+        _l, _n, b1, b2, cosets, _p = _DEFS[name]()
+        _COLORINGS[key] = csym.group_colourings(b1, b2, cosets, int(colors))
+    return _COLORINGS[key]
+
+
+def perfect_coloring(name, colors, index):
+    """The index-th (0-based, clamped) perfect coloring and how many
+    there are; (None, 0) when the tiling has none with that many."""
+    cols = perfect_colorings(name, colors)
+    if not cols:
+        return None, 0
+    return cols[max(0, min(int(index), len(cols) - 1))], len(cols)
+
+
+def coloring_label(name, col, index, count):
+    """One line naming a perfect coloring and its subgroup."""
+    sub = col.signature
+    return ("%s: coloring %d of %d with %d colors -- the colors are kept "
+            "by a %s subgroup" % (_label(name), min(index, count - 1) + 1,
+                                  count, col.k, sub))
 
 
 def _label(name):
@@ -472,8 +514,22 @@ if _IN_BLENDER:
             items=[('SIDES', "By Sides", "Material per polygon side count"),
                    ('TYPE', "By Tile Type",
                     "Material per symmetry orbit in the unit cell"),
-                   ('UNIFORM', "Uniform", "A single material")],
+                   ('UNIFORM', "Uniform", "A single material"),
+                   ('SYMMETRY', "Perfect Coloring",
+                    "Colors that every symmetry of the tiling permutes: "
+                    "the tiles are colored by the cosets of a subgroup "
+                    "with as many cosets as colors")],
             default='TYPE')
+        colors: IntProperty(
+            name="Colors", default=2, min=2, max=csym.MAX_COLOURS,
+            description="How many colors the perfect coloring uses. "
+                        "Some tilings have none with a given number "
+                        "(the 4-fold ones have none with 3)")
+        coloring: IntProperty(
+            name="Coloring", default=1, min=1, max=99,
+            description="Which of the tiling's perfect colorings to use, "
+                        "one per way of placing the color-keeping "
+                        "subgroup; the report names that subgroup")
         margin: FloatProperty(
             name="Margin", default=0.0, min=0.0, max=0.45,
             description="Inset each tile toward its centroid, leaving "
@@ -525,9 +581,24 @@ if _IN_BLENDER:
                     self.surface, b1, b2, self.nx, self.ny,
                     self.torus_major, self.torus_minor,
                     self.sphere_radius, self.sphere_spread)
+            coloring, note, color_by = None, None, self.color_by
+            if self.color_by == 'SYMMETRY':
+                coloring, count = perfect_coloring(
+                    self.tiling, self.colors, self.coloring - 1)
+                if coloring is None:
+                    self.report({'WARNING'},
+                                "%s has no perfect coloring with %d "
+                                "colors; colored by tile type" %
+                                (_label(self.tiling), self.colors))
+                else:
+                    note = coloring_label(self.tiling, coloring,
+                                          self.coloring - 1, count)
+                # the colors ride in the per-tile type slot
+                color_by = 'TYPE'
             cells = tg.cells_from_polys(
-                lambda a, b: build_patch(self.tiling, a, b, self.shape),
-                self.nx, self.ny, self.color_by, self.margin,
+                lambda a, b: build_patch(self.tiling, a, b, self.shape,
+                                         coloring),
+                self.nx, self.ny, color_by, self.margin,
                 self.height, self.trim and surf is None, surf=surf)
             label = _label(self.tiling)
             obj = pc.emit(context, "Isohedral %s" % label, cells,
@@ -536,7 +607,9 @@ if _IN_BLENDER:
                 self.report({'ERROR'}, "no tiling generated")
                 return {'CANCELLED'}
             obj["math_art_pattern"] = True
-            if obj.type == 'MESH':
+            if note:
+                self.report({'INFO'}, note)
+            elif obj.type == 'MESH':
                 self.report({'INFO'}, "%s  V=%d F=%d" %
                             (label, len(obj.data.vertices),
                              len(obj.data.polygons)))
@@ -566,7 +639,11 @@ if _IN_BLENDER:
             elif self.surface == 'SPHERE':
                 lay.prop(self, 'sphere_radius')
                 lay.prop(self, 'sphere_spread')
-            for p in ('color_by', 'margin', 'height'):
+            lay.prop(self, 'color_by')
+            if self.color_by == 'SYMMETRY':
+                lay.prop(self, 'colors')
+                lay.prop(self, 'coloring')
+            for p in ('margin', 'height'):
                 lay.prop(self, p)
             if self.surface == 'PLANE':
                 lay.prop(self, 'trim')
@@ -635,5 +712,40 @@ def _selftest():
         print(row)
         if not ok:
             bad_types.append(name)
+    # Perfect colorings: every tiling's group is named correctly from its
+    # own lattice and cosets, a coloring uses exactly k colors on the
+    # patch, and it is perfect -- each symmetry s carries the tile of
+    # color x to a tile of color pi_s(x), the same for every tile.
+    want = {'P1': 'o', 'P2': '2222', 'PG': 'xx', 'PGG': '22x',
+            'CMM': '2*22', 'P4': '442', 'P4G': '4*2', 'P4M': '*442',
+            'P3': '333', 'P6': '632', 'P6M': '*632', 'P3M1': '*333',
+            'P31M': '3*3'}
+    for name in _ORDER:
+        _l, _n, b1, b2, cosets, _p = _DEFS[name]()
+        A = csym.WallpaperArith(None, (b1, b2, cosets))
+        Q = csym.Quotient(A, 1)
+        sig = csym.classify(Q, frozenset(range(Q.n)))
+        if sig != want[name]:
+            bad_types.append("%s group %s" % (name, sig))
+        for k in (2, 3, 4):
+            for idx, col in enumerate(perfect_colorings(name, k)[:3]):
+                _polys, types = build_patch(name, 4, 4, 0.2, col)
+                if len(set(types)) != k:
+                    bad_types.append("%s k%d#%d used %d" %
+                                     (name, k, idx, len(set(types))))
+                for st, sc in (((1, 0), len(cosets) - 1), ((0, 1), 0)):
+                    S = A.matrix(st, sc)
+                    pi = col.permutation(st, sc)
+                    for i in range(3):
+                        for j in range(3):
+                            for c in range(len(cosets)):
+                                tt, cc = A.decode(S @ A.matrix((i, j), c))
+                                if col.colour(tt[0], tt[1], cc) != \
+                                        pi[col.colour(i, j, c)]:
+                                    bad_types.append("%s k%d not perfect"
+                                                     % (name, k))
+    print("perfect colorings: groups named, k colors used, perfect %s"
+          % ("OK" if not any("k" in b or "group" in b for b in bad_types)
+             else "BAD"))
     print("RESULT:", "OK" if not bad_types else "BAD %s" % bad_types)
     assert not bad_types

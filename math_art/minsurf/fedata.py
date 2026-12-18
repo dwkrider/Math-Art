@@ -296,6 +296,33 @@ def _read_with_includes(path, depth=0):
                   flags=re.M)
 
 
+def missing_includes(path, depth=0):
+    """The files `_read_with_includes` would look for under `path` and
+    not find, as (name, included-from) pairs, following present
+    includes recursively by exactly its rule.  An absent include is
+    read as empty there -- deliberately, so a datafile still parses
+    -- which also means a missing `starfish_transforms.cmd` costs six
+    starfish their cell words with no error at all.  A bake checks
+    this first."""
+    if depth > 4 or not os.path.exists(path):
+        return []
+    text = open(path, encoding='utf-8', errors='replace').read()
+    base = os.path.dirname(os.path.abspath(path))
+    names = re.findall(r'^[ \t]*#include\s+"([^"]+)"', text, flags=re.M)
+    names += [n for n in re.findall(r'^read[ \t]+"([^"]+)"[ \t]*$', text,
+                                    flags=re.M)
+              if n.lower() != 'cube_views.cmd']
+    out = []
+    for name in names:
+        hit = next((os.path.join(base, c) for c in (name, name + '.txt')
+                    if os.path.exists(os.path.join(base, c))), None)
+        if hit is None:
+            out.append((name, os.path.basename(path)))
+        else:
+            out.extend(missing_includes(hit, depth + 1))
+    return out
+
+
 def _strip(src):
     """Remove // and /* */ comments and join continued lines."""
     src = re.sub(r'/\*.*?\*/', ' ', src, flags=re.S)

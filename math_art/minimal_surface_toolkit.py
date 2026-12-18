@@ -80,6 +80,10 @@ try:
     from . import rim_curve as _rim
 except ImportError:  # flat import outside the package
     import rim_curve as _rim
+try:
+    from . import fast_mesh as _fm
+except ImportError:  # flat import outside the package
+    import fast_mesh as _fm
 
 from .minsurf.domain import _center_fit
 from .minsurf.elliptic import _SQUARE
@@ -288,9 +292,10 @@ if _IN_BLENDER:
 
     def _new_object(context, name, verts, faces, weld=0.0, smooth=True,
                     loop_uv=None, recalc_normals=True):
-        me = bpy.data.meshes.new(name)
-        me.from_pydata([tuple(v) for v in np.asarray(verts)], [],
-                       [tuple(int(i) for i in f) for f in faces])
+        # bulk arrays, not from_pydata: building per-face tuples cost
+        # ~20 s on a 4.8M-face TPMS block that extracts in 0.6 s
+        loops, start = _fm.face_arrays(faces)
+        me = _fm.new_mesh(name, verts, None, loops, start)
         me.validate(clean_customdata=True)
         if loop_uv is not None:
             # per-face-corner UVs (assigned before any weld: bmesh's
@@ -312,8 +317,10 @@ if _IN_BLENDER:
                 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
             bm.to_mesh(me)
             bm.free()
-        me.polygons.foreach_set('use_smooth',
-                                [bool(smooth)] * len(me.polygons))
+        if smooth:
+            me.shade_smooth()
+        else:
+            me.shade_flat()
         me.update()
         obj = bpy.data.objects.new(name, me)
         context.collection.objects.link(obj)

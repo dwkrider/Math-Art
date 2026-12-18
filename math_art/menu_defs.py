@@ -68,6 +68,7 @@ SURFACES = Menu(
         _e("object.minimal_span", 'OUTLINER_OB_SURFACE'),
         _e("mesh.seifert_surface_add", 'MOD_SIMPLIFY', "Seifert Surface"),
         _e("mesh.algebraic_surface_add", 'SURFACE_NSURFACE'),
+        _e("mesh.complex_landscape_add", 'SURFACE_NSURFACE'),
         # A Calabi-Yau threefold is six real dimensions and does
         # not fit here; these say, in their labels and their
         # descriptions, which honest 2- or 3-dimensional shadow of
@@ -194,7 +195,9 @@ FRACTALS = Menu(
         _e("curve.lsystem_add", 'GRAPH'),
         _e("curve.turtle_curve_add", 'MOD_CURVE'),
         _e("curve.fractal_tree_add", 'GRAPH'),
+        _e("curve.collatz_tree_add", 'OUTLINER_OB_CURVES'),
         _e("mesh.fractal_tiling_add", 'MESH_CIRCLE'),
+        _e("mesh.rectangle_dissection_add", 'MESH_PLANE'),
         _e("mesh.fractal_knotwork_add", 'OUTLINER_OB_CURVES'),
         _e("mesh.fractal_reptile_add", 'MOD_TRIANGULATE'),
         _e("mesh.ifs_add", 'MOD_REMESH'),
@@ -265,6 +268,7 @@ PATTERNS = Menu(
         _e("mesh.monohedral_add", 'MESH_PLANE'),
         _e("mesh.soft_cell_add", 'META_BALL'),
         _e("mesh.isohedral_add", 'MOD_UVPROJECT'),
+        _e("mesh.parquet_deformation_add", 'MOD_UVPROJECT'),
         _e("mesh.aperiodic_add", 'MESH_ICOSPHERE'),
         _e("mesh.reptile_add", 'MESH_GRID'),
         _e("mesh.subdivision_tiling_add", 'MESH_GRID'),
@@ -273,6 +277,10 @@ PATTERNS = Menu(
         _e("mesh.spidron_rosette_add", 'FORCE_VORTEX'),
         _e("mesh.islamic_pattern_add", 'SOLO_ON'),
         _e("mesh.celtic_knot_2d_add", 'MOD_LATTICE'),
+        _e("mesh.hitomezashi_add", 'MESH_GRID'),
+        _e("mesh.truchet_add", 'MESH_GRID'),
+        _e("mesh.polyform_add", 'MESH_PLANE'),
+        _e("mesh.truchet_3d_add", 'MESH_CUBE'),
         _e("mesh.over_under_screen_add", 'MESH_GRID'),
         _e("mesh.knot_carpet_add", 'MESH_CIRCLE'),
         SEP,
@@ -328,6 +336,7 @@ ODDS = Menu(
         _e("mesh.gem_cabochon_add", 'MESH_CAPSULE', "Cabochon Gemstone"),
         _e("mesh.koman_add", 'MOD_SCREW', "Koman Developable"),
         _e("mesh.platonic_twist_add", 'MOD_SCREW'),
+        _e("mesh.tensegrity_add", 'MOD_WIREFRAME'),
         _e("mesh.twisted_torus_add", 'MESH_TORUS'),
         _e("mesh.stereographic_add", 'LIGHT_POINT'),
         _e("mesh.belt_trick_add", 'FORCE_VORTEX'),
@@ -344,8 +353,7 @@ STYLES = Menu(
     "VIEW3D_MT_math_art_styles", "Styles", 'MOD_SOLIDIFY', [
         _e("object.leonardo_add", 'MESH_ICOSPHERE', builtin=True),
         _e("object.curvature_color_add", 'COLORSET_01_VEC', builtin=True),
-        _e("object.voronoi_openwork_add", 'MOD_REMESH',
-           "Voronoi Openwork (Experimental)", builtin=True),
+        _e("object.voronoi_openwork_add", 'MOD_REMESH', builtin=True),
         _e("object.organic_wireframe_add", 'MOD_WIREFRAME', builtin=True),
         _e("object.strahler_add", 'MOD_SIMPLIFY', builtin=True),
     ])

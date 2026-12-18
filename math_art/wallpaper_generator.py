@@ -10,8 +10,13 @@
 # motif is one flat face, and the faces are colored so the symmetry
 # is evident -- either by "unit" (each of the point group's copies a
 # distinct color, repeated identically in every cell, so the repeat
-# unit reads at a glance) or by orientation (direct vs. mirrored, so
-# reflections and glides pop).  An optional height extrudes the flat
+# unit reads at a glance), by orientation (direct vs. mirrored, so
+# reflections and glides pop), or as a PERFECT COLORING: k colors
+# that every symmetry of the pattern permutes.  A perfect coloring is
+# the action of the group on the cosets of a subgroup of index k (the
+# colour-preserving subgroup), so the copy placed by g gets the color
+# of gH; patterns.colour_symmetry enumerates them, one per conjugacy
+# class of subgroups, and names each subgroup's own wallpaper group.  An optional height extrudes the flat
 # faces into a relief.
 #
 # The 17 wallpaper groups are selected by orbifold signature; the same
@@ -25,6 +30,9 @@
 # - John H. Conway, Heidi Burgiel & Chaim Goodman-Strauss, "The
 #   Symmetries of Things" (2008) -- the orbifold signature notation
 #   used here.
+# - Branko Grunbaum and G. C. Shephard, "Tilings and Patterns" (1987),
+#   chapter 8 -- perfect colorings of plane patterns as subgroups of
+#   index k.
 
 bl_info = {
     "name": "Wallpaper Group",
@@ -42,9 +50,11 @@ import numpy as np
 try:
     from . import tiling_generator as tg
     from .patterns import common as pc
+    from .patterns import colour_symmetry as csym
 except Exception:
     import tiling_generator as tg
     from patterns import common as pc
+    from patterns import colour_symmetry as csym
 
 
 # The motif library, color classifier and group tables live in the
@@ -55,23 +65,47 @@ MOTIFS = pc.MOTIFS
 _kind = pc.kind_of
 _SIG = pc.SIG_OF
 IUC_ORDER = pc.IUC_ORDER
+_IUC_OF = {v.replace('\u00d7', 'x'): k for k, v in _SIG.items()}
+
+
+def perfect_coloring(group, colors, index):
+    """The index-th (0-based, clamped) perfect coloring of a group with
+    `colors` colors, and how many there are; (None, 0) when the group
+    has no subgroup of that index."""
+    cols = csym.wallpaper_colourings(_SIG[group].replace('\u00d7', 'x'),
+                                     int(colors))
+    if not cols:
+        return None, 0
+    return cols[max(0, min(int(index), len(cols) - 1))], len(cols)
+
+
+def coloring_label(group, col, index, count):
+    """One line naming a perfect coloring and its subgroup."""
+    sub = col.signature
+    return ("%s: coloring %d of %d with %d colors -- the colors are kept "
+            "by a %s (%s) subgroup" % (group, min(index, count - 1) + 1,
+                                       count, col.k,
+                                       _IUC_OF.get(sub, sub), sub))
 
 
 def build(group='p4m', motif_kind='F', nx=3, ny=3, color_by='COPY',
-          height=0.0, margin=0.0):
+          height=0.0, margin=0.0, coloring=None):
     """Build (verts, faces, mats) for a wallpaper pattern.
 
     color_by 'COPY' -> by point-group coset (symmetry copy)
              'OP'   -> by isometry type (identity/rotation/mirror/glide)
              'HAND' -> by chirality (direct vs mirrored)
              'CELL' -> by lattice cell (shows the translation lattice)
+             'SYMMETRY' -> a perfect coloring (pass `coloring`, from
+                           perfect_coloring)
     height   0.0    -> flat 2D faces at z = 0
              > 0.0  -> extrude each face into a relief prism
     margin          -> extra space around each unit, as a fraction of
                        its size (0 = the motif at its drawn size)
     """
     return pc.merge_cells(build_cells(group, motif_kind, nx, ny,
-                                      color_by, height, margin))
+                                      color_by, height, margin,
+                                      coloring=coloring))
 
 
 def group_lattice(group):
@@ -81,7 +115,8 @@ def group_lattice(group):
 
 
 def build_cells(group='p4m', motif_kind='F', nx=3, ny=3,
-                color_by='COPY', height=0.0, margin=0.0, surf=None):
+                color_by='COPY', height=0.0, margin=0.0, surf=None,
+                coloring=None):
     """One (verts, faces, mats) cell per replicated motif copy.
 
     With `surf` the copies are laid on that curved surface instead of the
@@ -102,7 +137,8 @@ def build_cells(group='p4m', motif_kind='F', nx=3, ny=3,
             base = pc.T(i * b1[0] + j * b2[0], i * b1[1] + j * b2[1])
             for gi, g in enumerate(cosets):
                 M = base @ g
-                kind = _kind(color_by, M, g, cell, gi)
+                kind = _copy_kind(color_by, coloring, M, g, cell, i, j,
+                                  gi)
                 cv, cf, cm = [], [], []
                 for p in polys:
                     q = pc.apply(M, p)
@@ -132,16 +168,23 @@ def build_cells(group='p4m', motif_kind='F', nx=3, ny=3,
 _AXIS_ALIGNED = {'p1', 'p2', 'pm', 'pg', 'pmm', 'pmg', 'pgg'}
 
 
+def _copy_kind(color_by, coloring, M, g, cell, i, j, gi):
+    """Material of the copy placed by T(i b1 + j b2) g."""
+    if color_by == 'SYMMETRY' and coloring is not None:
+        return coloring.colour(i, j, gi)
+    return _kind(color_by, M, g, cell, gi)
+
+
 def build_active(group, verts3, faces, nx=3, ny=3, color_by='COPY',
-                 margin=0.0):
+                 margin=0.0, coloring=None):
     """Merged (verts, faces, mats) of the active mesh tiled by the
     group at its original size."""
     return pc.merge_cells(build_active_cells(
-        group, verts3, faces, nx, ny, color_by, margin))
+        group, verts3, faces, nx, ny, color_by, margin, coloring))
 
 
 def build_active_cells(group, verts3, faces, nx=3, ny=3,
-                       color_by='COPY', margin=0.0):
+                       color_by='COPY', margin=0.0, coloring=None):
     """One cell per replicated copy of the active mesh, tiled at its
     ORIGINAL size (no rescaling); the lattice spacing is the mesh's own
     XY bounding box (times 1 + margin), so with margin=0 the copies
@@ -168,7 +211,8 @@ def build_active_cells(group, verts3, faces, nx=3, ny=3,
             base = pc.T(i * b1[0] + j * b2[0], i * b1[1] + j * b2[1])
             for gi, g in enumerate(cosets):
                 M = base @ g
-                kind = _kind(color_by, M, g, cell, gi)
+                kind = _copy_kind(color_by, coloring, M, g, cell, i, j,
+                                  gi)
                 uxy = pc.apply(M, U)
                 cv = [(uxy[k, 0] * sx, uxy[k, 1] * sy, float(V[k, 2]))
                       for k in range(len(U))]
@@ -238,8 +282,25 @@ if _IN_BLENDER:
                     "Direct vs. mirrored copies (chirality)"),
                    ('CELL', "Lattice Cell",
                     "One color per unit cell (the translation "
-                    "lattice)")],
+                    "lattice)"),
+                   ('SYMMETRY', "Perfect Coloring",
+                    "Colors that every symmetry of the pattern "
+                    "permutes: the copies are colored by the cosets of "
+                    "a subgroup with as many cosets as colors")],
             default='COPY')
+        colors: IntProperty(
+            name="Colors", default=2, min=2,
+            max=csym.MAX_COLOURS,
+            description="How many colors the perfect coloring uses. "
+                        "Some groups have no coloring with a given "
+                        "number (p4m has none with 3); 6 to 8 colors "
+                        "on the hexagonal groups take a few seconds the "
+                        "first time")
+        coloring: IntProperty(
+            name="Coloring", default=1, min=1, max=99,
+            description="Which of the group's perfect colorings to use, "
+                        "one per way of placing the color-keeping "
+                        "subgroup; the report names that subgroup")
         margin: FloatProperty(
             name="Margin", default=0.0, min=0.0, max=3.0,
             description="Spacing around each unit, as a fraction of "
@@ -305,6 +366,18 @@ if _IN_BLENDER:
                     self.report({'WARNING'},
                                 "%r is not a usable mesh; using the default "
                                 "motif" % self.source)
+            coloring, note = None, None
+            if self.color_by == 'SYMMETRY':
+                coloring, count = perfect_coloring(
+                    self.group, self.colors, self.coloring - 1)
+                if coloring is None:
+                    self.report({'WARNING'},
+                                "%s has no perfect coloring with %d "
+                                "colors; colored by symmetry copy" %
+                                (self.group, self.colors))
+                else:
+                    note = coloring_label(self.group, coloring,
+                                          self.coloring - 1, count)
             fit = True
             if self.motif_kind == 'ACTIVE' and src is not None:
                 v3 = [(vv.co.x, vv.co.y, vv.co.z)
@@ -312,7 +385,7 @@ if _IN_BLENDER:
                 fc = [tuple(p.vertices) for p in src.data.polygons]
                 cells = build_active_cells(
                     self.group, v3, fc, self.nx, self.ny,
-                    self.color_by, self.margin)
+                    self.color_by, self.margin, coloring)
                 fit = False                   # keep the mesh's true size
             else:
                 # built-in motif, or the default fallback when ACTIVE
@@ -328,14 +401,17 @@ if _IN_BLENDER:
                         self.sphere_radius, self.sphere_spread)
                 cells = build_cells(
                     self.group, kind, self.nx, self.ny,
-                    self.color_by, self.height, self.margin, surf=surf)
+                    self.color_by, self.height, self.margin, surf=surf,
+                    coloring=coloring)
             obj = pc.emit(context, "Wallpaper %s" % self.group, cells,
                           self.separate, fit=fit, operator=self)
             if obj is None:
                 self.report({'ERROR'}, "no pattern generated")
                 return {'CANCELLED'}
             obj["math_art_pattern"] = True
-            if obj.type == 'MESH':
+            if note:
+                self.report({'INFO'}, note)
+            elif obj.type == 'MESH':
                 self.report({'INFO'}, "%s  V=%d F=%d" %
                             (self.group, len(obj.data.vertices),
                              len(obj.data.polygons)))
@@ -347,9 +423,12 @@ if _IN_BLENDER:
         def draw(self, context):
             lay = self.layout
             lay.use_property_split = True
-            for p in ('group', 'motif_kind', 'nx', 'ny', 'color_by',
-                      'margin'):
+            for p in ('group', 'motif_kind', 'nx', 'ny', 'color_by'):
                 lay.prop(self, p)
+            if self.color_by == 'SYMMETRY':
+                lay.prop(self, 'colors')
+                lay.prop(self, 'coloring')
+            lay.prop(self, 'margin')
             if self.motif_kind == 'ACTIVE':
                 lay.prop_search(self, 'source', bpy.data, 'objects')
             else:
@@ -398,6 +477,21 @@ def _selftest():
               (cb, max(m) + 1, "OK" if f else "BAD"))
     sq_v = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0.3)]
     sq_f = [(0, 1, 2, 3)]
+    # perfect colorings: k colors used, and the 3-coloring of p6m is
+    # kept by a cmm subgroup (the classic hexagon 3-coloring)
+    for grp, k in (('p4m', 2), ('p6m', 3), ('pgg', 4)):
+        col, n = perfect_coloring(grp, k, 0)
+        v, f, m = build(grp, 'F', 4, 4, color_by='SYMMETRY',
+                        coloring=col)
+        good = col is not None and len(set(m)) == k
+        print("perfect %s k=%d: %d colorings, %d used %s" %
+              (grp, k, n, len(set(m)), "OK" if good else "BAD"))
+        if not good:
+            bad.append("perfect %s" % grp)
+    subs = [c.signature for c in
+            csym.wallpaper_colourings('*632', 3)]
+    if '2*22' not in subs:
+        bad.append("p6m 3-coloring by cmm missing")
     v, f, m = build_active('p6', sq_v, sq_f, 2, 2)
     print("active-mesh p6 V=%d F=%d %s" %
           (len(v), len(f), "OK" if f else "BAD"))

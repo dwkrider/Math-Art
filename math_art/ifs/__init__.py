@@ -20,7 +20,10 @@ generator modules.  Layout follows `math_art/seifert/`, `minsurf/`,
     inversive  Apollonian gaskets and sphere packings, via the Descartes
                circle theorem.
     menger     Menger-type sponges and Sierpinski solids, as digit rules
-               on subdivided cubes.
+               on subdivided cubes; twisted sponges; Hocking's 3-D
+               slices of the 4-D sponges.
+    kifs       kaleidoscopic IFS: fold in a polyhedron's mirrors, turn,
+               scale about a vertex.
     spacefill  space-filling cell complexes: the Kelvin cell, the
                rhombic dodecahedron, the tet-oct honeycomb.
     automaton  Reiter's snowflake cellular automaton.
@@ -63,8 +66,10 @@ from .automaton import build_preset, build_snowflake, simulate_reiter
 from .escape import build_escape_fractal
 from .flow import build_attractor, integrate, normalize, resample, speeds
 from .inversive import Ball, build_apollonian, gasket_2d, packing_3d, reflect
+from .kifs import build_kifs
 from .menger import (GRID_KINDS, build_corner_sponge, build_grid_sponge,
-                     build_sponge, sponge_cells)
+                     build_menger4_slice, build_sponge, build_twisted_sponge,
+                     sponge_cells)
 from .radix import (RADIX_PRESETS, TWINDRAGON_FACTS, abc_has_14_neighbours,
                     abc_is_ball, attractor_rank, build_radix, companion,
                     default_level, is_expanding, is_residue_system, max_holes,
@@ -133,6 +138,10 @@ __all__ = [
     "build_corner_sponge",
     "sponge_cells",
     "GRID_KINDS",
+    "build_twisted_sponge",
+    "build_menger4_slice",
+    # kaleidoscopic IFS
+    "build_kifs",
     # space-filling complexes
     "build_mesh",
     "build_block",

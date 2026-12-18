@@ -153,10 +153,31 @@ if _IN_BLENDER:
         LAST_REPORT[self.bl_rna.identifier] = (
             tuple(level)[0] if level else 'INFO', message)
 
+    def _class_members(op_cls):
+        """The operator's class members, its pure-Python mixins' too.
+
+        Walked base-first like the annotations, so the operator's own
+        definition wins.  Blender's own classes (Operator and above) are
+        left out.  Mixin METHODS must travel as well as mixin properties:
+        a shared mixin such as `patterns.halftone.HalftoneProps` supplies
+        the `draw_halftone` and `halftone_scales` that the operator's
+        `draw` and `execute` call, and without them the sidebar shows an
+        AttributeError and a rebuild fails."""
+        out = {}
+        for klass in reversed(op_cls.__mro__):
+            if klass is object or (klass is not op_cls and
+                                   issubclass(klass, bpy.types.bpy_struct)):
+                continue
+            for k, v in klass.__dict__.items():
+                if k in CLASS_SKIP or (k.startswith('__') and
+                                       k.endswith('__')):
+                    continue
+                out[k] = v
+        return out
+
     def settings_class(op_cls, slug, update):
         """Build (and return) the PropertyGroup mirroring `op_cls`."""
-        namespace = {k: v for k, v in op_cls.__dict__.items()
-                     if k not in CLASS_SKIP}
+        namespace = _class_members(op_cls)
         namespace['__annotations__'] = clone_annotations(op_cls, update)
         namespace['report'] = _report
         # `properties` on an operator is the operator's own property

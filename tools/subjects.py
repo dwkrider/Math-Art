@@ -25,6 +25,21 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 # should show what you get when you click the entry -- so only the ones
 # whose defaults under-sell them are listed.
 PARAMS = {
+    # fewer, larger regions so the crosses read at icon size
+    "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
+    "mesh.tensegrity_add": dict(family='POLYHEDRON', polyhedron='D'),
+    "mesh.parquet_deformation_add": dict(tiling='P4', evolution='FRACTAL',
+                                         nx=10, ny=5),
+    # the two-colour field under its strands reads better than bare tubes
+    "mesh.truchet_add": dict(size=6, output='BOTH', relief=0.25),
+    # a smaller block and a heavier rim, so the black edge curve that
+    # traces the block's outer boundary still reads at icon size
+    "mesh.truchet_3d_add": dict(cells_x=3, cells_y=3, cells_z=3,
+                                rim_thickness=0.03),
+    # the 6 x 10 pentomino packing fills the frame; the tray is sparse
+    "mesh.polyform_add": dict(mode='PACK'),
+    # three levels: the three similar pieces still read at icon size
+    "mesh.rectangle_dissection_add": dict(depth=3, relief=0.2),
     # The hero is a relief panel (built by SETUP) cut into stacked
     # contour layers along Z -- the topographic model.  Dowels off so no
     # holes clutter the layers, assembled (explode 0) so it reads as the
@@ -430,11 +445,13 @@ VARIANT_ORIENT = {
 PLAN_VIEW = {
     "mesh.frieze_add", "mesh.wallpaper_add", "mesh.tiling_add",
     "mesh.kuniform_add", "mesh.monohedral_add", "mesh.isohedral_add",
+    "mesh.parquet_deformation_add",
     "mesh.aperiodic_add", "mesh.reptile_add", "mesh.voderberg_add",
     "mesh.spiral_tiling_add", "mesh.fractal_tiling_add",
     "mesh.spidron_rosette_add",
     "mesh.fractal_reptile_add", "mesh.islamic_pattern_add",
-    "mesh.celtic_knot_2d_add",
+    "mesh.celtic_knot_2d_add", "mesh.hitomezashi_add",
+    "mesh.truchet_add", "mesh.polyform_add",
     "mesh.knot_carpet_add", "mesh.hyperbolic_tiling_add",
     # circle packings, conformal tilings and limit sets are all drawn
     # in the plane; at three-quarters they foreshorten into ellipses
@@ -651,6 +668,7 @@ VARIANT_SELECTOR = {
     "mesh.tangle_add": "kind",
     "mesh.poly_weave_add": "kind",
     "mesh.rotegrity_add": "kind",
+    "mesh.tensegrity_add": "family",
     "mesh.woven_polyhedron_add": "solid",
     "mesh.woven_double_shell_add": "solid",
     "mesh.turks_head_add": "surface",
@@ -676,6 +694,7 @@ VARIANT_SELECTOR = {
     "mesh.kuniform_add": "tiling",
     "mesh.monohedral_add": "tiling",
     "mesh.isohedral_add": "tiling",
+    "mesh.parquet_deformation_add": "tiling",
     "mesh.aperiodic_add": "kind",
     "mesh.reptile_add": "kind",
     "mesh.voderberg_add": "kind",

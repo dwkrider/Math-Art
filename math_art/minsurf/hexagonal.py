@@ -1676,6 +1676,32 @@ _SPECS['TRIPLY_COSTA']['const'] = (
     + np.log(_lopez_ros(_tpc_terms, 0.25j * math.pi, _TPC_A, _TPC_TAU,
                         0.0, _TPC_A)))
 
+# Its cell, by declared elements.  Classified from the patch, the
+# group never closed: the bottom edge carries the branch point at
+# x = a and so must be split there (unsplit, the arc reads 'neither'
+# and the y wall is lost), and the graded quadrature shifts whole arcs
+# off their walls by O(1/n) -- 3% of the span at the operator's
+# default resolution -- so near-coincident mirror pairs generate a
+# spurious tiny translation instead of a lattice.  The walls are
+# SOLVED by `spec_wall_probes` (path integrals, converged to 1e-10;
+# the base corner is a branch point, which the probe's graded first
+# leg integrates exactly): mirrors x = 0, y = 0 through the base
+# corner and x = xR opposite,
+# the lid z = 1/2, and the straight line x = y on z = 0 as a half-turn
+# axis -- the Costa core's straight line, which carries the x walls
+# onto the y walls and so supplies the y period the backlog found
+# missing.  `_assemble` then closes the tetragonal cell.
+_TPC_X0, _TPC_XR = 0.0, 0.4513306226147177
+_SPECS['TRIPLY_COSTA'].update(
+    splits=(_TPC_A,),
+    exact_planes={'x=1': (0.0, 0.0, 1.0), 'y=0#0': (0.0, 1.0, 0.0),
+                  'y=0#1': (1.0, 0.0, 0.0), 'y=1': (1.0, 0.0, 0.0)},
+    exact_axes={'x=0': (1.0, 1.0, 0.0)},
+    exact_offsets={'x=1': 0.5, 'y=0#0': _TPC_X0, 'y=0#1': _TPC_X0,
+                   'y=1': _TPC_XR})
+_SPECS['TRIPLY_COSTA']['label'] = (
+    "Triply Periodic Costa (Batista, exact, genus 5)")
+
 # The Simoes-Batista surface, genus 7: Batista's triply periodic Costa
 # with a handle added.  Twelve theta factors on a rectangular lattice,
 # with a two-parameter period problem Weber solved; this is the
@@ -1750,13 +1776,24 @@ def _norm_const(terms, a, tau, z0, base):
 
 
 _SPECS['TRIPLY_HORGAN'] = _prod_spec(
-    "Triply Periodic Horgan Surface (exact fundamental piece, genus 5)",
+    "Triply Periodic Horgan Surface (exact, genus 5)",
     tau=_TPH_TAU, a=_TPH_A, terms=_tph_terms,
     const=_norm_const(_tph_terms, _TPH_A, _TPH_TAU,
                       0.25 + _TPH_TAU / 4.0, 1j),
     splits=(0.25,),
     nb="Triply_Horgan.nb")
 _SPECS['TRIPLY_HORGAN']['tsplits'] = (0.25,)
+# The same chamber as the triply periodic Costa's (see there): walls
+# solved by `spec_wall_probes`, the diagonal line on z = 0 a half-turn
+# axis, and `_assemble` closes the tetragonal cell.
+_TPH_X0, _TPH_XR = 0.0, 0.5255458875528756
+_SPECS['TRIPLY_HORGAN'].update(
+    exact_planes={'x=1': (0.0, 0.0, 1.0),
+                  'y=0#0': (0.0, 1.0, 0.0), 'y=1#1': (0.0, 1.0, 0.0),
+                  'y=0#1': (1.0, 0.0, 0.0), 'y=1#0': (1.0, 0.0, 0.0)},
+    exact_axes={'x=0': (1.0, 1.0, 0.0)},
+    exact_offsets={'x=1': 0.5, 'y=0#0': _TPH_X0, 'y=1#1': _TPH_X0,
+                   'y=0#1': _TPH_X0, 'y=1#0': _TPH_XR})
 
 
 # --------------------------------------------------------------------
@@ -1804,6 +1841,32 @@ _SPECS['WEI_G4'] = _prod_spec(
     splits=(_WEI4_A, _WEI4_B),
     nb="Wei_Genus_4_V1_.nb")
 _SPECS['WEI_G4']['tsplits'] = (_WEI4_B - _WEI4_A,)
+# Wei's surface is a box chamber, the same shape as the Box types: its
+# seven arcs lie on the lids z = 0 and 1/2 and on four vertical walls,
+# y = 0 (two arcs), y = yT, x = xL and x = xR.  Classified from the
+# patch, the two y = 0 arcs miss each other by up to 2.4e-4 -- the
+# graded quadrature shifts whole arcs off their planes by O(1/n), as
+# for F-RD -- and the reflections in two such near-coincident planes
+# generate a spurious translation of 5e-4: no discrete group, no cell,
+# and the row shipped its bare fundamental piece.  The walls are SOLVED
+# here by `spec_wall_probes` (1D path integrals, converged to 1e-9 and
+# independent of the sampling: both y = 0 arcs land on 0 to 4e-11),
+# and the word 'emn' -- lid, x wall, y wall, 8 copies -- closes the
+# orthorhombic cell 2(xR - xL) x 2|yT| x 1, which tiles by translation.
+_WEI4_XL, _WEI4_XR = -0.30666527413081246, 0.08223449953868382
+_WEI4_YT = -0.4157657486019136
+_SPECS['WEI_G4'].update(
+    cell_basis=(2.0 * (_WEI4_XR - _WEI4_XL), 2.0 * abs(_WEI4_YT), 1.0),
+    exact_planes={
+        'x=0': (0.0, 0.0, 1.0), 'x=1': (0.0, 0.0, 1.0),
+        'y=0#0': (0.0, 1.0, 0.0), 'y=0#2': (0.0, 1.0, 0.0),
+        'y=0#1': (1.0, 0.0, 0.0), 'y=1#0': (1.0, 0.0, 0.0),
+        'y=1#1': (0.0, 1.0, 0.0)},
+    exact_offsets={
+        'x=0': 0.0, 'x=1': 0.5, 'y=0#0': 0.0, 'y=0#2': 0.0,
+        'y=0#1': _WEI4_XR, 'y=1#0': _WEI4_XL, 'y=1#1': _WEI4_YT},
+    letters={'e': 'x=1', 'm': 'y=0#1', 'n': 'y=1#1'},
+    words=('emn',))
 
 
 # --------------------------------------------------------------------
@@ -1934,6 +1997,8 @@ def spec_wall_probes(key, n=8000):
                  and x0 + 1e-9 < px < x1l - 1e-9)
     top = sorted(px for (px, py) in sing if abs(py - y1) < 1e-9
                  and x0 + 1e-9 < px < x1l - 1e-9)
+    corner_sing = any(abs(px - x0) < 1e-9 and abs(py) < 1e-9
+                      for (px, py) in sing)
 
     def logA(z):
         L = np.zeros(z.shape, dtype=complex)
@@ -1946,12 +2011,23 @@ def spec_wall_probes(key, n=8000):
         z00 = complex(x0, 0.0)
         Y = 1j * y1 / 4.0
         xr = float(np.real(zst))
-        legs = [np.linspace(z00, z00 + Y, n + 1),
+        # A branch point AT the base corner (the triply periodic Costa
+        # and Horgan: exponent -1/2) makes the integrand ~ s^-1/2 at
+        # the path's start, and uniform steps then miss O(n^-1/2) of it
+        # -- a common-mode shift of every probe, 3.7e-4 at n = 8000,
+        # halving only as n quadruples.  On that leg z = z00 + Y s^2,
+        # which turns the integrand smooth in s (dz = 2 Y s ds cancels
+        # the s^-1 of z^-1/2), so the midpoints are taken in s.
+        s01 = np.linspace(0.0, 1.0, n + 1)
+        legs = [z00 + Y * (s01 * s01 if corner_sing else s01),
                 np.linspace(z00 + Y, xr + Y, n + 1)[1:]]
         if abs(float(np.imag(zst)) - float(np.imag(Y))) > 1e-12:
             legs.append(np.linspace(xr + Y, zst, n + 1)[1:])
         p = np.concatenate(legs)
         mids = 0.5 * (p[:-1] + p[1:])
+        if corner_sing:
+            sm = 0.5 * (s01[:-1] + s01[1:])
+            mids[:n] = z00 + Y * sm * sm
         L = logA(mids) + complex(sp['const'])
         g, inv = np.exp(L), np.exp(-L)
         dz = np.diff(p)
@@ -2160,7 +2236,10 @@ _WORD_COPIES = {'SS': (16, 'Evolver'), 'HT': (24, 'Evolver'),
                 'CH': (12, 'group'),
                 # Simoes-Batista is the square pmm box of its F-RD(r)
                 # kinship: chamber through three walls.
-                'SIMOES_BATISTA': (8, 'group')}
+                'SIMOES_BATISTA': (8, 'group'),
+                # Wei's genus 4: the same box chamber through three
+                # of its walls.
+                'WEI_G4': (8, 'group')}
 
 
 def spec_modulus_range(key):
@@ -2247,6 +2326,21 @@ def spec_periods(key, n=20000, base=None):
     return leg(1.0 + 0j), leg(complex(tau))
 
 
+_PROBE_MEMO = {}
+
+
+def _wall_probes_cached(key):
+    """`spec_wall_probes` per (row, shape moduli); {} when it cannot run
+    for this row, so the caller falls back to measuring the patch."""
+    k = (key, _spec_state(key))
+    if k not in _PROBE_MEMO:
+        try:
+            _PROBE_MEMO[k] = spec_wall_probes(key)
+        except Exception:
+            _PROBE_MEMO[k] = {}
+    return _PROBE_MEMO[k]
+
+
 def spec_declared_elements(key, P):
     """Exact symmetry elements for a spec that DECLARES them.
 
@@ -2289,6 +2383,7 @@ def spec_declared_elements(key, P):
     if not planes and not axes:
         return None
     curves = dict(spec_curves(key, P))
+    probes = None
     out = {}
     for name, raw in planes.items():
         C = curves.get(name)
@@ -2296,9 +2391,23 @@ def spec_declared_elements(key, P):
             return None
         n = np.asarray(raw, dtype=float)
         n = n / np.linalg.norm(n)
-        out[name] = ('mirror', n,
-                     float(offs[name]) if name in offs else
-                     float(np.median(np.asarray(C, dtype=float) @ n)))
+        if name in offs:
+            r = float(offs[name])
+        else:
+            # Undeclared placement: the arc's own wall probe, which is
+            # converged, before the patch median, which is not.  On
+            # the triangle-group rows the median of the split bottom
+            # arc sits 3-5% short of the probe and creeps toward it
+            # with resolution (T'-R' at tau 0.6: 0.403 at n = 24, 0.434
+            # at 50, probe 0.456), so the cell it projected onto was
+            # resolution-dependent and the tiler's lattice steps fell
+            # off-axis at some n and not others.
+            if probes is None:
+                probes = _wall_probes_cached(key)
+            p = probes.get(name, probes.get(name + '#0'))
+            r = (float(np.asarray(p, dtype=float) @ n) if p is not None
+                 else float(np.median(np.asarray(C, dtype=float) @ n)))
+        out[name] = ('mirror', n, r)
     for name, raw in axes.items():
         C = curves.get(name)
         if C is None or len(C) < 3:
@@ -2404,8 +2513,8 @@ def spec_project_boundary(key, P, planes, iters=30):
     return P
 
 
-def spec_word_transforms(key, planes):
-    """The transform set the spec's cell word generates.
+def _word_letters(key, planes):
+    """The spec's word letters as 4x4 matrices.
 
     `letters` maps a letter to a curve name, or to `('derived', word)`
     for a mirror Brakke declares as a product of others -- S'-S"'s
@@ -2423,7 +2532,50 @@ def spec_word_transforms(key, planes):
             for d in src[1]:
                 M = M @ lets[d]
             lets[ch] = M
-    return [(w, eval_transform_expr(lets, w)) for w in sp['words']]
+    return lets
+
+
+def spec_word_transforms(key, planes):
+    """The transform set the spec's cell word generates."""
+    lets = _word_letters(key, planes)
+    return [(w, eval_transform_expr(lets, w))
+            for w in _SPECS[key]['words']]
+
+
+def spec_word_tile(key, P, word, counts):
+    """A block of word-assembled cells, laid by the symmetry group.
+
+    For the rows with no solved `cell_basis` -- the hexagonal and
+    trigonal cells (H'-T, H"-R, T-R, CH), whose lattice is not
+    axis-aligned -- the block comes from the group itself: the word's
+    letters PLUS every other declared boundary element (the parallel
+    mirror pair that makes the vertical period lives outside the word,
+    which assembles a single cell), handed to the Evolver-cell tiler
+    `plateau.fe_cell_tile_group`.  It finds the elements carrying the
+    cell onto its neighbours, gates each by the weld, and places the
+    fundamental patch under them, so every seam is a patch-against-patch
+    contact that welds exactly.  Returns `(V, quads)` or None.
+    """
+    from . import plateau as _pl
+    planes = spec_declared_elements(key, P)
+    if planes is None:
+        return None
+    Pp = spec_project_boundary(key, P, planes)
+    lets = _word_letters(key, planes)
+    for i, el in enumerate(planes.values()):
+        lets['_%d' % i] = _element_matrix(*el)
+    V0 = Pp.reshape(-1, 3)
+    Q0 = [tuple(int(i) for i in q)
+          for q in _patch_quads(Pp.shape[0], Pp.shape[1])]
+    for tol in (1e-5, 3e-5, 1e-4, 1e-6):
+        got = _pl.fe_cell_tile_group(
+            None, V0, Q0, counts,
+            spec={'letters': lets, 'word': word, 'tol': tol})
+        if got is not None:
+            W, wf = got
+            # mixed triangles and quads: the weld collapses corners
+            return np.asarray(W, dtype=float), [tuple(f) for f in wf]
+    return None
 
 
 def eval_transform_expr(gens, word):
@@ -2484,6 +2636,20 @@ def spec_word_assemble(key, P):
         V = np.concatenate(Vs, 0)
         Q = np.concatenate(Qs, 0)
         span = float(np.max(V.max(0) - V.min(0))) or 1.0
+        # The seam weld first: copies meet only along the patch border,
+        # and the projected border arcs are exact images of each other,
+        # so a distance weld of the border alone at 1e-7 of the span
+        # joins every seam without touching the graded corners.  Kept
+        # only when it is one clean sheet; otherwise the ladder below
+        # runs exactly as before.
+        border = np.zeros(Pp.shape[:2], dtype=bool)
+        border[0, :] = border[-1, :] = True
+        border[:, 0] = border[:, -1] = True
+        Vw, Qw = _seam_weld(V, Q, np.tile(border.ravel(), len(mats)),
+                            1e-7 * span)
+        if _assembly_ok(Vw, Qw) and _clean_sheet(Vw, Qw):
+            best = (Vw, np.asarray(Qw), len(mats), word)
+            break
         # A spec whose declared weld is FINER than the ladder's first
         # rung gets it tried first.  rPD needs that: its graded rows
         # hug the walls so closely that 1e-5 stitches copies to their
@@ -3874,7 +4040,13 @@ def _array_cell(V, Q, basis, counts):
     Vb = np.concatenate(Vs, 0)
     Qb = np.concatenate(Qs, 0)
     span = float(np.max(Vb.max(0) - Vb.min(0))) or 1.0
-    Vw, Qw = _weld(Vb, Qb, 1e-7 * span)
+    # Cells meet only along their open boundary, so only that is welded,
+    # by true distance (`_seam_weld`): rounding to a grid can leave two
+    # coincident seam points either side of a grid line.
+    Vw, Qw = _seam_weld(Vb, Qb, np.tile(_open_vertices(Q, len(V)), ncopy),
+                        1e-7 * span)
+    if not _clean_sheet(Vw, Qw):
+        Vw, Qw = _weld(Vb, Qb, 1e-7 * span)
     if len(Vw) >= ncopy * len(V):        # nothing welded: refuse
         return V, Q
     par = list(range(len(Vw)))
@@ -3902,7 +4074,30 @@ def _array_cell(V, Q, basis, counts):
 # version 5: the word ladder honours a sub-1e-5 declared weld and the
 # assembly rejector's duplicate census ignores hairline slivers --
 # neither enters `_spec_state`, so the version must carry the change.
-@_geom_cache.memoise(version=6, extra=_spec_state)
+# version 7: a counts tuple tiles the word-assembled rows with no
+# `cell_basis` through the symmetry group (`spec_word_tile`).
+# version 8: the group tiler in plateau (`fe_cell_tile_group`: step
+# composition for missing cells, region cap) changed what those blocks
+# contain.  plateau's code is not in `_spec_state`, so entries written
+# by version 7 while it still refused -- TR's 2x2x2 came back as one
+# cell -- kept being served from disk.
+# version 9: undeclared wall offsets come from the converged wall probes
+# instead of the patch median (`spec_declared_elements`).
+# version 10: the group tiler's gates count components through shared
+# edges, not shared points (plateau `_orbit_defects`, strict), so a
+# block of cells touching only at their corners -- R-II's four-block
+# cross -- is no longer accepted.
+# version 11: that strict count was narrowed to the sublattice and
+# region tilings, and a cell whose snapped patch will not tile falls
+# back to its recorded loop; blocks written by the version-10 code may
+# differ.
+# version 12: word-assembled cells and their arrays weld the seams by
+# distance (`_seam_weld`) instead of by rounding, which left F-RD's
+# cell in 9-33 pieces.
+# version 13: a group-tiled block whose cells meet only at their tips
+# falls back to the region route (plateau `fe_cell_tile_group`), which
+# is what joins R-II's diamond cells through their half-turn images.
+@_geom_cache.memoise(version=13, extra=_spec_state)
 def spec_build(key, cells, res_per_cell, scale, theta,
                arrangement='UNIT'):
     """Builder for one theta-family row, matching the TPMS_EXACT
@@ -3981,6 +4176,10 @@ def spec_build(key, cells, res_per_cell, scale, theta,
             if basis is not None and (cx > 1 or cy > 1 or cz > 1):
                 Vw, Qw = _array_cell(Vw, np.asarray(Qw), basis,
                                      (cx, cy, cz))
+            elif cx > 1 or cy > 1 or cz > 1:
+                got = spec_word_tile(key, P, _word, (cx, cy, cz))
+                if got is not None:
+                    Vw, Qw = got
             return _fit(Vw, [tuple(int(x) for x in q) for q in Qw], scale)
 
     built = None
@@ -4022,7 +4221,20 @@ def spec_build(key, cells, res_per_cell, scale, theta,
         if la is not None and _assembly_ok(la[0], np.asarray(la[1])):
             built = la
     elif named:
-        built = _assemble(P, gens=spec_generators(key, P)[0])
+        # A spec that DECLARES its elements (and names no word) closes
+        # on those, its boundary projected onto them first: the
+        # classified generators inherit the quadrature's O(1/n) arc
+        # shifts, and near-coincident mirrors then generate no discrete
+        # group at all (Wei's genus 4, the triply periodic Costa and
+        # Horgan).
+        decl = (spec_declared_elements(key, P)
+                if not _SPECS[key].get('words') else None)
+        if decl is not None:
+            P = spec_project_boundary(key, P, decl)
+            gens = [_element_matrix(*e) for e in decl.values()]
+        else:
+            gens = spec_generators(key, P)[0]
+        built = _assemble(P, gens=gens)
         if built is not None:
             # Validate AFTER the weld, not before.  Duplicated copies of
             # the same patch still carry distinct vertex indices until
@@ -4143,6 +4355,96 @@ def _assemble(P, maxlen=8, gens=None, lattice=None):
     V = np.concatenate(Vs, axis=0)
     Q = np.concatenate(Qs, axis=0)
     return V, Q, B
+
+
+def _seam_weld(V, Q, mask, tol):
+    """Weld only the vertices flagged in `mask`, by true distance.
+
+    `_weld` rounds every vertex to a tol-grid, which has two failure
+    modes that no single tolerance escapes on a graded patch: two
+    coincident points straddling a grid line stay apart (an open seam,
+    and the cell falls into pieces), while a grid coarse enough to make
+    that rare also merges the singular corners' clustered nodes (over-
+    shared edges).  F-RD meets both at every rung of the ladder -- 9 to
+    33 pieces between n = 40 and 121.  Copies of a patch can only meet
+    along the patch BORDER, so the interior is left alone and the border
+    is joined pairwise within `tol` (a sort-and-sweep, numpy only), then
+    closed transitively.
+    """
+    V = np.asarray(V, dtype=float)
+    Q = np.asarray(Q)
+    idx = np.nonzero(mask)[0]
+    lab = np.arange(len(V))
+    if len(idx) > 1:
+        o = np.argsort(V[idx, 0], kind='stable')
+        ids = idx[o]
+        Ps = V[ids]
+        A, Bv = [], []
+        k = 1
+        while k < len(ids):
+            d = Ps[k:] - Ps[:-k]
+            near = d[:, 0] <= tol
+            if not near.any():
+                break
+            close = near & (np.einsum('ij,ij->i', d, d) <= tol * tol)
+            if close.any():
+                A.append(ids[:-k][close])
+                Bv.append(ids[k:][close])
+            k += 1
+        if A:
+            a = np.concatenate(A)
+            b = np.concatenate(Bv)
+            while True:
+                m = np.minimum(lab[a], lab[b])
+                if np.array_equal(lab[a], m) and np.array_equal(lab[b], m):
+                    break
+                np.minimum.at(lab, a, m)
+                np.minimum.at(lab, b, m)
+                lab = lab[lab]
+    _, first, inv = np.unique(lab, return_index=True, return_inverse=True)
+    Vw = V[first]
+    Qw = inv[Q]
+    good = ((Qw[:, 0] != Qw[:, 1]) & (Qw[:, 1] != Qw[:, 2])
+            & (Qw[:, 2] != Qw[:, 3]) & (Qw[:, 3] != Qw[:, 0]))
+    return Vw, Qw[good]
+
+
+def _open_vertices(Q, nv):
+    """Mask of the vertices on edges used by exactly one face."""
+    Q = np.asarray(Q)
+    a = Q
+    b = np.roll(Q, -1, axis=1)
+    e = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=-1)
+    e = e.reshape(-1, 2)
+    u, cnt = np.unique(e, axis=0, return_counts=True)
+    mask = np.zeros(nv, dtype=bool)
+    mask[u[cnt == 1].ravel()] = True
+    return mask
+
+
+def _clean_sheet(V, Q):
+    """No over-shared edge, and one piece through shared vertices."""
+    Q = np.asarray(Q)
+    if not len(Q):
+        return False
+    a = Q
+    b = np.roll(Q, -1, axis=1)
+    e = np.stack([np.minimum(a, b), np.maximum(a, b)], axis=-1)
+    _u, cnt = np.unique(e.reshape(-1, 2), axis=0, return_counts=True)
+    if (cnt > 2).any():
+        return False
+    lab = np.arange(len(V))
+    s = Q[:, 0]
+    while True:
+        m = lab[Q].min(axis=1)
+        new = lab.copy()
+        for c in range(Q.shape[1]):
+            np.minimum.at(new, Q[:, c], m)
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    return len(np.unique(lab[s])) == 1
 
 
 def _weld(V, Q, tol):
@@ -5182,11 +5484,12 @@ def _selftest():
         'BOX_1001': 'CLOSED', 'BOX_1010': 'CLOSED', 'BOX_1011': 'CLOSED',
         'SIMOES_BATISTA': 'CLOSED',
         'CLP_HANDLE': 'GROWS', 'I6': 'GROWS', 'STESSMANN': 'GROWS',
-        'TRIPLY_COSTA': 'GROWS',
-        # Horgan grows by reflection (aspect 0.60 at depth 3); its full
-        # cell word is future work.  Wei g4 closes: 24 copies, cell
-        # 0.771 : 0.815 : 1.
-        'TRIPLY_HORGAN': 'GROWS', 'WEI_G4': 'CLOSED',
+        # The triply periodic Costa and Horgan close on their declared
+        # walls and diagonal half-turn (16 copies, tetragonal cell);
+        # Wei g4 closes on its declared box word (8 copies, cell
+        # 0.778 : 0.832 : 1) at every resolution.
+        'TRIPLY_COSTA': 'CLOSED', 'TRIPLY_HORGAN': 'CLOSED',
+        'WEI_G4': 'CLOSED',
         # closed by rotoreflection + translation, NOT by reflection --
         # see `lidinoid_assembly`; was BARE until that route existed
         'LIDINOID': 'CLOSED',
@@ -5202,15 +5505,10 @@ def _selftest():
           % (len(_EXPECT_STATE), 'OK' if good else 'FAIL ' + ','.join(miss)))
 
     _NRES = 36
-    # Per-row state resolution.  Wei g4's assembly generators are
-    # MEASURED off the patch and its classifier floor sits at n = 48
-    # (1512 faces / piece at 44, 46368 / closed cell at 48); below it
-    # the build takes the honest fundamental-piece fallback.  The
-    # operator's default Resolution/Cell is 50, so CLOSED is the state
-    # the row actually ships at -- the gate simply must not probe it
-    # below the floor.  The durable fix is the walls/word route
-    # (declare its three notebook mirrors exactly); noted in BACKLOG.
-    _NRES_ROW = {'WEI_G4': 50}
+    # Per-row state resolution (none needed since Wei g4 moved to its
+    # declared walls: its measured generators used to close only from
+    # n = 48 up).
+    _NRES_ROW = {}
     for key in sorted(_EXPECT_STATE):
         nres = _NRES_ROW.get(key, _NRES)
         if key == 'H':
@@ -5262,9 +5560,12 @@ def _selftest():
                 good &= dev < 5e-3               # F-RD's bug was 0.074
             else:
                 good &= dev > 5e-2               # ...and must not BE a cube
-            if cls == 'TETRAGONAL':              # two equal in-plane axes
-                rr = np.sort(b1)[::-1]
-                good &= abs(float(rr[0] / rr[1]) - 1.0) < 2e-3
+            if cls == 'TETRAGONAL':              # two equal axes -- the
+                # unique one may be the longest (Horgan's 2 : 1.05) or
+                # the shortest, so test the closer pair
+                rr = np.sort(b1)
+                good &= min(abs(float(rr[1] / rr[0]) - 1.0),
+                            abs(float(rr[2] / rr[1]) - 1.0)) < 2e-3
             cube = ' cell %.4f:%.4f:%.4f %s' % (
                 b1[0] / max(b1), b1[1] / max(b1), b1[2] / max(b1), cls)
         ok &= good

@@ -423,7 +423,15 @@ def refine_edges(web, keys):
 # `u` -- equiangulate()
 # ======================================================================
 
-def equiangulate(web):
+def equiangulate(web, no_chord=None):
+    """`u`: flip every edge whose opposite angles sum past pi.
+
+    `no_chord`, a set of vertex ids, refuses any flip that would join two
+    of them.  Evolver has no such option and needs none; a caller that
+    grooms ONE copy of a patch which is then reflected does, because an
+    edge drawn between two rim vertices on the same mirror is laid on top
+    of itself by that mirror, and the assembled cell shares it four ways.
+    """
     et = web.edge_tris()
     tris = [list(t) for t in web.tris]
     flips = 0
@@ -448,6 +456,8 @@ def equiangulate(web):
             continue
         if web._ekey(p, q) in et:
             continue  # would duplicate an existing edge
+        if no_chord is not None and p in no_chord and q in no_chord:
+            continue
         A, B, P, Q = web.V[a], web.V[b], web.V[p], web.V[q]
         la = float(np.linalg.norm(A - B))
         lb = float(np.linalg.norm(B - P))
@@ -633,18 +643,27 @@ def build_web(fe):
     return web
 
 
-def _parse_gg(body):
+def _parse_gg(body, commands=None, _depth=0):
     """The `gg` recipe as a list of ops, or None if something in it is
     beyond the port.  Ops: ('g', n), ('r',), ('u',), ('V',), ('U',),
-    ('hessian',), ('refine', predicate-source).
+    ('hessian',), ('cg', on), ('refine', predicate-source).
+
+    `commands` looks up the datafile's own named commands, which a
+    recipe may call: Schoen's Manta calls `border`, its refinement of
+    the narrow triangles along the free arc.
     """
-    src = re.sub(r'//[^\n]*', '', body)
+    if _depth > 8:
+        return None
+    src = re.sub(r'//[^\n]*', '', body).strip()
+    if src.startswith('{') and src.endswith('}'):
+        src = src[1:-1]
     ops = []
     for stmt in src.split(';'):
         s = stmt.strip()
         if not s:
             continue
-        m = re.fullmatch(r'g\s+(\d+)', s)
+        # `g 5` and `g5` are the same command to Evolver
+        m = re.fullmatch(r'g\s*(\d+)', s)
         if m:
             ops.append(('g', int(m.group(1))))
             continue
@@ -654,9 +673,34 @@ def _parse_gg(body):
         if s in ('r', 'u', 'V', 'U', 'hessian'):
             ops.append((s,))
             continue
-        m = re.fullmatch(r'refine\s+edge\s+where\s+(.+)', s, re.S)
+        # `conj_grad` / `conj_grad on` switch conjugate gradient ON
+        # (Evolver starts with it off); `U` is the toggle.  The
+        # disphenoid recipes say it bare, and refusing the statement
+        # threw away the whole warm start: their corner then stalled
+        # 0.1 short of Evolver's and the framed adjoint missed its
+        # mirror planes by 30%.
+        m = re.fullmatch(r'conj_grad(?:\s+(on|off))?', s)
         if m:
-            ops.append(('refine', m.group(1).strip()))
+            ops.append(('cg', m.group(1) != 'off'))
+            continue
+        # `refine edge where ...`, or with an element alias,
+        # `refine edge ee where ee.length > ...`; the alias is dropped
+        m = re.fullmatch(r'refine\s+edges?\s+(?:([A-Za-z_]\w*)\s+)?where'
+                         r'\s+(.+)', s, re.S)
+        if m:
+            cond = m.group(2).strip()
+            if m.group(1):
+                cond = re.sub(r'\b%s\.' % re.escape(m.group(1)), '', cond)
+            ops.append(('refine', cond))
+            continue
+        # a call to one of the datafile's own commands
+        sub = (commands(s) if commands is not None
+               and re.fullmatch(r'[A-Za-z_]\w*', s) else None)
+        if sub:
+            sub = _parse_gg(sub, commands, _depth + 1)
+            if sub is None:
+                return None
+            ops.extend(sub)
             continue
         return None
     return ops
@@ -666,8 +710,9 @@ def _edge_predicate(web, cond):
     """Edge keys matching a `refine edge where ...` condition.
 
     Understands the little that the collection's gg recipes use:
-    valence == K, on_constraint N, original == K, length > X, joined
-    with `or` / `and`, plus `not no_refine` (always true here).
+    valence == K, on_constraint N, original == K, length > X, a bare
+    `fixed`, joined with `or` / `and`, plus `not no_refine` (always true
+    here).
     Returns None on anything else.
     """
     et = web.edge_tris()
@@ -693,8 +738,30 @@ def _edge_predicate(web, cond):
             x = float(m.group(1))
             return lambda key: float(np.linalg.norm(
                 web.V[key[0]] - web.V[key[1]])) > x
+        # `facet[1].area < length^2/K`: the edge's first facet is thin
+        # for its length (the Manta's `border` -- "to refine edges on
+        # border with narrow triangles")
+        m = re.fullmatch(r'\(?\s*facet\[1\]\.area\s*<\s*length\s*\^\s*2'
+                         r'\s*/\s*([0-9.eE+-]+)\s*\)?', term)
+        if m:
+            k = float(m.group(1))
+
+            def thin(key, _k=k):
+                ts = et.get(key, ())
+                if not ts:
+                    return False
+                a, b, c = (web.V[i] for i in web.tris[ts[0]])
+                area = 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+                ln = float(np.linalg.norm(web.V[key[0]] - web.V[key[1]]))
+                return area < ln * ln / _k
+            return thin
         if term in ('not no_refine', '(not no_refine)'):
             return lambda key: True
+        # bare `fixed`: the datafile's FIXED edges (Disphenoid 51 and 67
+        # refine `where fixed and valence == 1` before their last solve)
+        if term == 'fixed':
+            return lambda key: bool(web.eattr.get(
+                key, (frozenset(), False, 0))[1])
         return None
 
     def or_fn(src):
@@ -729,7 +796,7 @@ def gg_presolve(fe, hessian_g=30, max_tris=40000):
     body = fe.command('gg')
     if body is None:
         return None
-    ops = _parse_gg(body)
+    ops = _parse_gg(body, fe.command)
     if ops is None:
         return None
     web = build_web(fe)
@@ -749,6 +816,10 @@ def gg_presolve(fe, hessian_g=30, max_tris=40000):
         elif op[0] == 'U':
             web.conj_grad = not web.conj_grad
             web.reset_cg()
+        elif op[0] == 'cg':
+            if web.conj_grad != op[1]:
+                web.conj_grad = op[1]
+                web.reset_cg()
         elif op[0] == 'hessian':
             # substituted: see the header note
             keep = web.conj_grad

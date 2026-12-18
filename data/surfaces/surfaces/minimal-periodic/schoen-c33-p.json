@@ -21,6 +21,7 @@
       "command": "showcube",
       "copies": 96,
       "evolver_area": 0.621486,
+      "frame_boundary": "pinned",
       "generators": {
         "a": [
           0.0,

@@ -20,7 +20,7 @@ says so rather than implying an engine that is not there.
 
 from .crochet import (PRESETS, mean_curvature)
 from .honeycombs import (add_sphere, add_strut, build_honeycomb, classify_symbol, gram_matrix, honeycomb_edges, sample_geodesic, simplex_data)
-from .tilings import (FORM_ITEMS, FORM_RINGS, build_surface_cells, build_uniform, compute_seed, enumerate_group, fundamental_domain, snub_faces, tiling_faces, uniform_faces)
+from .tilings import (FORM_ITEMS, FORM_RINGS, build_surface_cells, build_uniform, compute_seed, enumerate_group, enumerate_group_words, face_corners, fundamental_domain, symmetry_faces, snub_faces, tiling_faces, uniform_faces)
 
 __all__ = [
     "mean_curvature",
@@ -35,6 +35,9 @@ __all__ = [
     "build_honeycomb",
     "fundamental_domain",
     "enumerate_group",
+    "enumerate_group_words",
+    "face_corners",
+    "symmetry_faces",
     "compute_seed",
     "uniform_faces",
     "snub_faces",

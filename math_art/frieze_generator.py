@@ -12,11 +12,22 @@
 # is evident, optionally extruded into a relief.  Part of the Pattern
 # Engine (see the `patterns` package).
 #
+# Perfect colorings work as for the wallpaper groups: every symmetry of
+# the strip permutes the colors, and the copies are colored by the
+# cosets of a subgroup with as many cosets as colors
+# (patterns.colour_symmetry, on the rank-1 lattice).
+#
 # References:
 # - The 7 frieze (strip) groups -- classical crystallographic result.
 # - John H. Conway, Heidi Burgiel & Chaim Goodman-Strauss, "The
 #   Symmetries of Things" (2008) -- the orbifold signature notation
 #   (and the hop/step/sidle/jump naming).
+# - Branko Grunbaum and G. C. Shephard, "Tilings and Patterns",
+#   W. H. Freeman, 1987, chapter 8 -- perfect colourings of plane
+#   patterns, strip patterns included.
+# - Ma. Louise Antonette N. De Las Penas, "On the Construction of
+#   Colored Plane Crystallographic Patterns", Bridges 2001, pp. 181-191
+#   -- colourings from the cosets of a subgroup of index k.
 
 bl_info = {
     "name": "Frieze Group",
@@ -33,19 +44,52 @@ import numpy as np
 
 try:
     from .patterns import common as pc
+    from .patterns import colour_symmetry as csym
 except Exception:
     from patterns import common as pc
+    from patterns import colour_symmetry as csym
+
+
+def perfect_coloring(group, colors, index):
+    """The index-th (0-based, clamped) perfect coloring of a frieze
+    group with `colors` colors, and how many there are; (None, 0) when
+    there is none."""
+    cols = csym.frieze_colourings(group, int(colors))
+    if not cols:
+        return None, 0
+    return cols[max(0, min(int(index), len(cols) - 1))], len(cols)
+
+
+_KEY_OF = {v[1]: k for k, v in pc.FRIEZE_NAMES.items()}
+
+
+def coloring_label(group, col, index, count):
+    """One line naming a perfect coloring and its subgroup."""
+    sub = col.signature
+    return ("%s: coloring %d of %d with %d colors -- the colors are kept "
+            "by a %s (%s) subgroup" % (group, min(index, count - 1) + 1,
+                                       count, col.k,
+                                       _KEY_OF.get(sub, sub), sub))
+
+
+def _copy_kind(color_by, coloring, M, g, i, gi):
+    """Material index of copy T(i) g_gi."""
+    if color_by == 'SYMMETRY' and coloring is not None:
+        return coloring.colour(i, 0, gi)
+    return pc.kind_of(color_by, M, g, i, gi)
 
 
 def build(group='p2mm', motif_kind='ARROW', reps=6, color_by='COPY',
-          height=0.0, margin=0.0):
-    """Merged (verts, faces, mats) for a frieze strip of `reps` cells."""
+          height=0.0, margin=0.0, coloring=None):
+    """Merged (verts, faces, mats) for a frieze strip of `reps` cells.
+    color_by 'SYMMETRY' takes `coloring`, from perfect_coloring."""
     return pc.merge_cells(build_cells(group, motif_kind, reps,
-                                      color_by, height, margin))
+                                      color_by, height, margin,
+                                      coloring=coloring))
 
 
 def build_cells(group='p2mm', motif_kind='ARROW', reps=6,
-                color_by='COPY', height=0.0, margin=0.0):
+                color_by='COPY', height=0.0, margin=0.0, coloring=None):
     """One cell per replicated motif copy along the strip."""
     cosets = pc.frieze_group(group)
     polys = pc.motif(motif_kind)
@@ -57,7 +101,7 @@ def build_cells(group='p2mm', motif_kind='ARROW', reps=6,
         base = pc.T(float(i), 0.0)
         for gi, g in enumerate(cosets):
             M = base @ g
-            kind = pc.kind_of(color_by, M, g, i, gi)
+            kind = _copy_kind(color_by, coloring, M, g, i, gi)
             cv, cf, cm = [], [], []
             for p in polys:
                 q = pc.apply(M, p)
@@ -74,14 +118,14 @@ def build_cells(group='p2mm', motif_kind='ARROW', reps=6,
 
 
 def build_active(group, verts3, faces, reps=6, color_by='COPY',
-                 margin=0.0):
+                 margin=0.0, coloring=None):
     """Merged active mesh tiled along the frieze strip."""
     return pc.merge_cells(build_active_cells(
-        group, verts3, faces, reps, color_by, margin))
+        group, verts3, faces, reps, color_by, margin, coloring))
 
 
 def build_active_cells(group, verts3, faces, reps=6, color_by='COPY',
-                       margin=0.0):
+                       margin=0.0, coloring=None):
     """One cell per copy of the active mesh along the strip at its
     ORIGINAL size; frieze operations are axis-aligned, so a rectangular
     mesh tiles flush along x."""
@@ -96,7 +140,7 @@ def build_active_cells(group, verts3, faces, reps=6, color_by='COPY',
         base = pc.T(float(i), 0.0)
         for gi, g in enumerate(cosets):
             M = base @ g
-            kind = pc.kind_of(color_by, M, g, i, gi)
+            kind = _copy_kind(color_by, coloring, M, g, i, gi)
             uxy = pc.apply(M, U)
             cv = [(uxy[k, 0] * sx, uxy[k, 1] * sy, float(V[k, 2]))
                   for k in range(len(U))]
@@ -165,8 +209,20 @@ if _IN_BLENDER:
                    ('HAND', "Handedness",
                     "Direct vs. mirrored copies"),
                    ('CELL', "Repeat",
-                    "One color per repeat along the strip")],
+                    "One color per repeat along the strip"),
+                   ('SYMMETRY', "Perfect Coloring",
+                    "Colors that every symmetry of the strip permutes: "
+                    "the copies are colored by the cosets of a subgroup "
+                    "with as many cosets as colors")],
             default='COPY')
+        colors: IntProperty(
+            name="Colors", default=2, min=2, max=csym.MAX_COLOURS,
+            description="How many colors the perfect coloring uses")
+        coloring: IntProperty(
+            name="Coloring", default=1, min=1, max=99,
+            description="Which of the group's perfect colorings to use, "
+                        "one per way of placing the color-keeping "
+                        "subgroup; the report names that subgroup")
         margin: FloatProperty(
             name="Margin", default=0.0, min=0.0, max=3.0,
             description="Spacing around each unit, as a fraction of "
@@ -197,6 +253,18 @@ if _IN_BLENDER:
                     self.report({'WARNING'},
                                 "%r is not a usable mesh; using the default "
                                 "motif" % self.source)
+            coloring, note = None, None
+            if self.color_by == 'SYMMETRY':
+                coloring, count = perfect_coloring(
+                    self.group, self.colors, self.coloring - 1)
+                if coloring is None:
+                    self.report({'WARNING'},
+                                "%s has no perfect coloring with %d "
+                                "colors; colored by symmetry copy" %
+                                (self.group, self.colors))
+                else:
+                    note = coloring_label(self.group, coloring,
+                                          self.coloring - 1, count)
             fit = True
             if self.motif_kind == 'ACTIVE' and src is not None:
                 v3 = [(vv.co.x, vv.co.y, vv.co.z)
@@ -204,21 +272,23 @@ if _IN_BLENDER:
                 fc = [tuple(p.vertices) for p in src.data.polygons]
                 cells = build_active_cells(
                     self.group, v3, fc, self.reps, self.color_by,
-                    self.margin)
+                    self.margin, coloring)
                 fit = False
             else:
                 kind = 'ARROW' if self.motif_kind == 'ACTIVE' \
                     else self.motif_kind
                 cells = build_cells(
                     self.group, kind, self.reps, self.color_by,
-                    self.height, self.margin)
+                    self.height, self.margin, coloring=coloring)
             obj = pc.emit(context, "Frieze %s" % self.group, cells,
                           self.separate, fit=fit, operator=self)
             if obj is None:
                 self.report({'ERROR'}, "no pattern generated")
                 return {'CANCELLED'}
             obj["math_art_pattern"] = True
-            if obj.type == 'MESH':
+            if note:
+                self.report({'INFO'}, note)
+            elif obj.type == 'MESH':
                 self.report({'INFO'}, "%s  V=%d F=%d" %
                             (self.group, len(obj.data.vertices),
                              len(obj.data.polygons)))
@@ -230,9 +300,12 @@ if _IN_BLENDER:
         def draw(self, context):
             lay = self.layout
             lay.use_property_split = True
-            for p in ('group', 'motif_kind', 'reps', 'color_by',
-                      'margin'):
+            for p in ('group', 'motif_kind', 'reps', 'color_by'):
                 lay.prop(self, p)
+            if self.color_by == 'SYMMETRY':
+                lay.prop(self, 'colors')
+                lay.prop(self, 'coloring')
+            lay.prop(self, 'margin')
             if self.motif_kind == 'ACTIVE':
                 lay.prop_search(self, 'source', bpy.data, 'objects')
             if self.motif_kind != 'ACTIVE':
@@ -271,5 +344,18 @@ def _selftest():
     v, f, m = build_active('p2mg', sq_v, sq_f, 3)
     print("active p2mg V=%d F=%d %s" %
           (len(v), len(f), "OK" if f else "BAD"))
+    # perfect colorings: k colors used on the strip, and p2mm's seven
+    # 2-colorings include the jump (o*) and spinning sidle (2*o) ones
+    for grp, k in (('p2mm', 2), ('p2mg', 3), ('p11g', 2), ('p1m1', 4)):
+        col, n = perfect_coloring(grp, k, 0)
+        v, f, m = build(grp, 'F', 8, color_by='SYMMETRY', coloring=col)
+        good = col is not None and len(set(m)) == k
+        print("perfect %s k=%d: %d colorings, %d used %s" %
+              (grp, k, n, len(set(m)), "OK" if good else "BAD"))
+        if not good:
+            bad.append("perfect %s" % grp)
+    subs = [c.signature for c in csym.frieze_colourings('p2mm', 2)]
+    if not {'o*', '2*o'} <= set(subs):
+        bad.append("p2mm 2-colorings %s" % subs)
     print("RESULT:", "OK" if not bad else "BAD %s" % bad)
     assert not bad
