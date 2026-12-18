@@ -163,9 +163,13 @@ _ARCH_DEFAULT = dict(tri_rot=67.98, pen_rot=-25.0, pen_inset=0.35,
 for _sid, _ in ARCHIMEDEAN:
     _PRESETS.setdefault(_sid, dict(_ARCH_DEFAULT))
 
-_PRESETS['TT'] = dict(tri_rot=56.49, pen_rot=-21.85, pen_inset=0.35,
-                      tri_inset=0.23, r_ico=0.72, pen_curve=0.0,
-                      tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
+# TT, TC, TO, TCO, TD, RID, TID and SD are tuned so the ribbons arch over their
+# neighbours (the woven look of the other solids) while staying clear
+# of each other once thickened and subdivided -- a thinner Middle
+# Width is what leaves room for the arches on these solids.
+_PRESETS['TT'] = dict(tri_rot=-66.06, pen_rot=-44.18, pen_inset=0.35,
+                      tri_inset=0.16, r_ico=0.53, pen_curve=0.50,
+                      tri_curve=0.0, handle_pen=2.14, handle_tri=0.43,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 _PRESETS['CO'] = dict(tri_rot=67.98, pen_rot=-34.75, pen_inset=0.20,
@@ -173,25 +177,25 @@ _PRESETS['CO'] = dict(tri_rot=67.98, pen_rot=-34.75, pen_inset=0.20,
                       tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
-_PRESETS['TC'] = dict(tri_rot=35.22, pen_rot=-13.42, pen_inset=0.23,
-                      tri_inset=0.14, r_ico=0.87, pen_curve=0.30,
-                      tri_curve=0.0, handle_pen=0.46, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['TC'] = dict(tri_rot=118.40, pen_rot=-19.11, pen_inset=0.21,
+                      tri_inset=0.15, r_ico=0.80, pen_curve=0.66,
+                      tri_curve=0.0, handle_pen=2.28, handle_tri=0.39,
+                      mid_width=0.27, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
-_PRESETS['TO'] = dict(tri_rot=98.34, pen_rot=-13.36, pen_inset=0.35,
-                      tri_inset=0.23, r_ico=0.57, pen_curve=0.30,
-                      tri_curve=0.0, handle_pen=1.54, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['TO'] = dict(tri_rot=97.18, pen_rot=-21.42, pen_inset=0.36,
+                      tri_inset=0.20, r_ico=0.60, pen_curve=0.01,
+                      tri_curve=0.0, handle_pen=1.08, handle_tri=0.64,
+                      mid_width=0.33, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 _PRESETS['RCO'] = dict(tri_rot=67.98, pen_rot=-25.00, pen_inset=0.35,
                        tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
                        tri_curve=0.0, handle_pen=1.06, handle_tri=0.40,
                        mid_width=0.28, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
-_PRESETS['TCO'] = dict(tri_rot=163.98, pen_rot=-17.98, pen_inset=0.20,
-                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                       tri_curve=0.0, handle_pen=1.00, handle_tri=0.40,
-                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['TCO'] = dict(tri_rot=-61.35, pen_rot=-76.06, pen_inset=0.26,
+                       tri_inset=0.22, r_ico=0.65, pen_curve=0.61,
+                       tri_curve=0.0, handle_pen=0.56, handle_tri=0.58,
+                       mid_width=0.33, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
 _PRESETS['SC'] = dict(tri_rot=-10.00, pen_rot=-20.00, pen_inset=0.22,
                       tri_inset=0.35, r_ico=0.60, pen_curve=0.03,
@@ -204,29 +208,29 @@ _PRESETS['ID'] = dict(tri_rot=70.68, pen_rot=-25.00, pen_inset=0.35,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 _PRESETS['TD'] = dict(tri_rot=42.72, pen_rot=-29.26, pen_inset=0.35,
-                      tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                      tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+                      tri_inset=0.18, r_ico=0.59, pen_curve=0.30,
+                      tri_curve=0.02, handle_pen=1.60, handle_tri=0.39,
+                      mid_width=0.28, width_pen=50.65, width_tri=48.72,
                       rib_samples=14)
 _PRESETS['TI'] = dict(tri_rot=93.39, pen_rot=-52.63, pen_inset=0.35,
                       tri_inset=0.17, r_ico=0.60, pen_curve=0.30,
                       tri_curve=0.0, handle_pen=1.27, handle_tri=0.40,
                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
-_PRESETS['RID'] = dict(tri_rot=72.06, pen_rot=-15.16, pen_inset=0.35,
-                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                       tri_curve=0.0, handle_pen=0.73, handle_tri=0.40,
-                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['RID'] = dict(tri_rot=68.35, pen_rot=-25.61, pen_inset=0.35,
+                       tri_inset=0.35, r_ico=0.58, pen_curve=0.45,
+                       tri_curve=0.0, handle_pen=0.94, handle_tri=0.41,
+                       mid_width=0.29, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
-_PRESETS['TID'] = dict(tri_rot=67.98, pen_rot=-37.00, pen_inset=0.25,
-                       tri_inset=0.35, r_ico=0.60, pen_curve=0.30,
-                       tri_curve=0.0, handle_pen=1.39, handle_tri=0.40,
-                       mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['TID'] = dict(tri_rot=59.43, pen_rot=-39.41, pen_inset=0.22,
+                       tri_inset=0.29, r_ico=0.66, pen_curve=0.59,
+                       tri_curve=0.0, handle_pen=1.15, handle_tri=0.33,
+                       mid_width=0.22, width_pen=50.65, width_tri=0.0,
                        rib_samples=14)
-_PRESETS['SD'] = dict(tri_rot=67.98, pen_rot=-30.00, pen_inset=0.20,
-                      tri_inset=0.35, r_ico=0.60, pen_curve=0.00,
-                      tri_curve=0.0, handle_pen=1.60, handle_tri=0.40,
-                      mid_width=0.28, width_pen=50.65, width_tri=0.0,
+_PRESETS['SD'] = dict(tri_rot=79.18, pen_rot=-26.08, pen_inset=0.19,
+                      tri_inset=0.25, r_ico=0.65, pen_curve=0.21,
+                      tri_curve=0.0, handle_pen=1.40, handle_tri=0.30,
+                      mid_width=0.31, width_pen=50.65, width_tri=0.0,
                       rib_samples=14)
 
 # geodesic sphere: triangular outer faces with degree-5/6 vertices,
