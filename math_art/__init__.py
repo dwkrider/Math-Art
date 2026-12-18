@@ -153,6 +153,7 @@ _MODULE_NAMES = [
     'kuniform_generator',
     'monohedral_generator',
     'isohedral_generator',
+    'parquet_generator',
     'aperiodic_generator',
     'reptile_generator',
     'voderberg_generator',

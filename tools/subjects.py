@@ -27,6 +27,8 @@ dicts); the rig helpers at the bottom appear only when bpy is present.
 PARAMS = {
     # fewer, larger regions so the crosses read at icon size
     "mesh.hitomezashi_add": dict(columns=12, rows=12, relief=0.08),
+    "mesh.parquet_deformation_add": dict(tiling='P4', evolution='FRACTAL',
+                                         nx=10, ny=5),
     # the two-colour field under its strands reads better than bare tubes
     "mesh.truchet_add": dict(size=6, output='BOTH', relief=0.25),
     # a smaller block and a heavier rim, so the black edge curve that
@@ -442,6 +444,7 @@ VARIANT_ORIENT = {
 PLAN_VIEW = {
     "mesh.frieze_add", "mesh.wallpaper_add", "mesh.tiling_add",
     "mesh.kuniform_add", "mesh.monohedral_add", "mesh.isohedral_add",
+    "mesh.parquet_deformation_add",
     "mesh.aperiodic_add", "mesh.reptile_add", "mesh.voderberg_add",
     "mesh.spiral_tiling_add", "mesh.fractal_tiling_add",
     "mesh.spidron_rosette_add",
@@ -689,6 +692,7 @@ VARIANT_SELECTOR = {
     "mesh.kuniform_add": "tiling",
     "mesh.monohedral_add": "tiling",
     "mesh.isohedral_add": "tiling",
+    "mesh.parquet_deformation_add": "tiling",
     "mesh.aperiodic_add": "kind",
     "mesh.reptile_add": "kind",
     "mesh.voderberg_add": "kind",
