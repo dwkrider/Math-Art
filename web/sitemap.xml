@@ -953,6 +953,10 @@
     <priority>0.5</priority>
   </url>
   <url>
+    <loc>https://dwkrider.github.io/Math-Art/catalog/surfaces/lawson-surface.html</loc>
+    <priority>0.5</priority>
+  </url>
+  <url>
     <loc>https://dwkrider.github.io/Math-Art/catalog/surfaces/leopold.html</loc>
     <priority>0.5</priority>
   </url>
