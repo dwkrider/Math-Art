@@ -247,7 +247,7 @@ PRESETS = {
 _HAUSER = (
     ('CALYX', "Calyx",
      "x^2+y^2z^3 = z^4",
-     'BOX', 1.2,
+     'BALL', 2.5,
      lambda x, y, z, mu: (x**2 + y**2 * z**3) - (z**4)),
     ('CALYPSO', "Calypso",
      "x^2+y^2z = z^2",
@@ -272,7 +272,7 @@ _HAUSER = (
      lambda x, y, z, mu: ((x**2 - y**3)**2) - ((z**2 - y**2)**3)),
     ('DISTEL', "Distel",
      "x^2+y^2+z^2+1000 (x^2+y^2)(x^2+z^2)(y^2+z^2)=1",
-     'BOX', 1.2,
+     'BALL', 2.5,
      lambda x, y, z, mu:
          (x**2 + y**2 + z**2 + 1000 * (x**2 + y**2) * (x**2 + z**2)
          * (y**2 + z**2)) - (1)),
@@ -351,7 +351,7 @@ _HAUSER = (
          z**2)),
     ('SUESS', "Suess",
      "(x^2+9/4y^2+z^2-1)^3 - x^2z^3-9/80y^2z^3=0",
-     'BOX', 1.2,
+     'BALL', 2.5,
      lambda x, y, z, mu:
          (x**2 + 9 / 4 * y**2 + z**2 - 1)**3 - x**2 * z**3 - 9 / 80
          * y**2 * z**3),
@@ -401,11 +401,11 @@ _HAUSER = (
      lambda x, y, z, mu: x**4 - 3 * x**2 + y**2 + z**3),
     ('ZEPPELIN', "Zeppelin",
      "xyz+yz+2z^5= 0",
-     'BOX', 1.2,
+     'BALL', 2.5,
      lambda x, y, z, mu: x * y * z + y * z + 2 * z**5),
     ('MICHELANGELO', "Michelangelo",
      "x^2+y^4+y^3z^2=0",
-     'BALL', 4.0,
+     'BALL', 8.0,
      lambda x, y, z, mu: x**2 + y**4 + y**3 * z**2),
     ('STERN', "Stern",
      "400(x^2y^2 + y^2z^2 + x^2z^2) + (x^2 + y^2 + z^2 - 1)^3 = 0",
@@ -435,7 +435,7 @@ _HAUSER = (
      lambda x, y, z, mu: (x**2 + y**2 + z**2)**2 - (x**2 + y**2)),
     ('MIAU', "Miau",
      "x^2yz + x^2z^2 + 2 y^3z + 3 y^3 = 0",
-     'BALL', 4.0,
+     'BALL', 5.0,
      lambda x, y, z, mu:
          x**2 * y * z + x**2 * z**2 + 2 * y**3 * z + 3 * y**3),
     ('TRICHTER', "Trichter",
