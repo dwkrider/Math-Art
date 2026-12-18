@@ -208,6 +208,20 @@ PRESETS = {
 #   Torus, Sphaere, Zylinder, Cylinder -- trivial; already primitives.
 #   Dingdong -- already shipped above as DINGDONG.
 #
+# Six captions are wrong as printed, and those rows carry the equation
+# Hauser actually rendered instead: Eve (the "5x^2", "5z^2" are a
+# misread 1/2), Leopold (coefficient 1000, not 1 -- with 1 it is just
+# the Dattel ellipsoid), Seepferdchen (2.5, not the 2 of (x^2-y^3)^2,
+# which splits the surface into two halves meeting on a curve), Stern
+# (400 on the quartic part, not 100 on the cube), Subway and Zitrus
+# (sign of the cubic term; as captioned Zitrus is two open cones, not
+# the lemon of its picture).  Each was decided by rendering both forms
+# beside Hauser's own image; the corrected forms are the ones Amethyst
+# decomposed and printed (her Bertini_real input files, below).  Xano
+# keeps its caption: Amethyst prints x^3 there, but only the caption's
+# x^4 produces the whisker -- the bare y-axis for y < 0 -- that
+# Hauser's picture shows.
+#
 # The clip extent on each row was chosen by measurement rather than by
 # eye: a sweep over BOX/BALL and several radii, keeping the smallest
 # that yields a solid patch whose bounding box is not a degenerate slab.
@@ -261,10 +275,10 @@ _HAUSER = (
      lambda x, y, z, mu:
          ((x**2 + y**2)**3) - (4 * x**2 * y**2 * (z**2 + 1))),
     ('EVE', "Eve",
-     "5x^2 + 2xz^2 + 5y^6 + 15y^4 + 5z^2 = 15y^5 + 5y^3",
+     "1/2x^2 + 2xz^2 + 5y^6 + 15y^4 + 1/2z^2 = 15y^5 + 5y^3",
      'BOX', 1.2,
      lambda x, y, z, mu:
-         (5 * x**2 + 2 * x * z**2 + 5 * y**6 + 15 * y**4 + 5 *
+         (0.5 * x**2 + 2 * x * z**2 + 5 * y**6 + 15 * y**4 + 0.5 *
          z**2) - (15 * y**5 + 5 * y**3)),
     ('FLIRT', "Flirt",
      "x^2-x^3+y^2+y^4+z^3-10z^4=0",
@@ -297,10 +311,10 @@ _HAUSER = (
      'BOX', 1.2,
      lambda x, y, z, mu: x**3 + x**2 * z**2 - y**2),
     ('LEOPOLD', "Leopold",
-     "x^2y^2z^2+3x^2+3y^2+z^2=1",
-     'BOX', 1.2,
+     "1000x^2y^2z^2+3x^2+3y^2+z^2=1",
+     'BOX', 1.05,
      lambda x, y, z, mu:
-         (x**2 * y**2 * z**2 + 3 * x**2 + 3 * y**2 + z**2) - (1)),
+         (1000 * x**2 * y**2 * z**2 + 3 * x**2 + 3 * y**2 + z**2) - (1)),
     ('OCTDONG', "Octdong",
      "x^2 + y^2 + z^4 = z^2",
      'BOX', 1.2,
@@ -310,9 +324,10 @@ _HAUSER = (
      'BOX', 1.2,
      lambda x, y, z, mu: x**2 + (z + y**2)**3),
     ('SEEPFERDCHEN', "Seepferdchen",
-     "(x^2-y^3)^2=(x+y^2)z^3",
+     "x^4 - 2.5x^2y^3 + y^6 = xz^3 + y^2z^3",
      'BOX', 1.2,
-     lambda x, y, z, mu: ((x**2 - y**3)**2) - ((x + y**2) * z**3)),
+     lambda x, y, z, mu:
+         (x**4 - 2.5 * x**2 * y**3 + y**6) - (x * z**3 + y**2 * z**3)),
     ('SOFA', "Sofa",
      "x^2+y^3+z^5 = 0",
      'BOX', 1.2,
@@ -366,9 +381,9 @@ _HAUSER = (
      'BOX', 1.2,
      lambda x, y, z, mu: (x**4 + z**3) - (y * z**2)),
     ('ZITRUS', "Zitrus",
-     "x^2+z^2 = y^3(y-1)^3",
-     'BOX', 1.2,
-     lambda x, y, z, mu: (x**2 + z**2) - (y**3 * (y - 1)**3)),
+     "x^2+z^2 + y^3(y-1)^3 = 0",
+     'BOX', 1.05,
+     lambda x, y, z, mu: x**2 + z**2 + y**3 * (y - 1)**3),
     ('DROMEDAR', "Dromedar",
      "x^4 - 3x^2 + y^2+z^3 = 0",
      'BOX', 1.2,
@@ -382,10 +397,10 @@ _HAUSER = (
      'BOX', 1.2,
      lambda x, y, z, mu: x**2 + y**4 + y**3 * z**2),
     ('STERN', "Stern",
-     "x^2y^2 + y^2z^2 + x^2z^2 + 100 ( x^2 + y^2 + z^2 - 1)^3 = 0",
-     'BOX', 1.2,
+     "400(x^2y^2 + y^2z^2 + x^2z^2) + (x^2 + y^2 + z^2 - 1)^3 = 0",
+     'BOX', 1.05,
      lambda x, y, z, mu:
-         x**2 * y**2 + y**2 * z**2 + x**2 * z**2 + 100 * (x**2 +
+         400 * (x**2 * y**2 + y**2 * z**2 + x**2 * z**2) + (x**2 +
          y**2 + z**2 - 1)**3),
     ('LIMAO', "Limao",
      "x^2-y^3z^3 = 0",
@@ -425,9 +440,9 @@ _HAUSER = (
      'BOX', 1.2,
      lambda x, y, z, mu: (z**3 - 1)**2 + (x**2 + y**2 - 1)**3),
     ('SUBWAY', "Subway",
-     "x^2y^2 = (z^2-1)^3",
+     "x^2y^2 + (z^2-1)^3 = 0",
      'BOX', 1.2,
-     lambda x, y, z, mu: (x**2 * y**2) - ((z**2 - 1)**3)),
+     lambda x, y, z, mu: x**2 * y**2 + (z**2 - 1)**3),
     ('POLSTERZIPF', "Polsterzipf",
      "(x^3-1)^2 + (y^3-1)^2+ (z^2-1)^3 = 0",
      'BOX', 1.2,
