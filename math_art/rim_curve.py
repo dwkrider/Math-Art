@@ -1038,6 +1038,50 @@ if _IN_BLENDER:
                              thickness, smooth, profile, method, twist,
                              reeds)
 
+    def add_rim_from_subdivided(context, obj, label, thickness=None,
+                                smooth=None, profile=None, method=None,
+                                twist=0.0, reeds=120):
+        """Same, tracing the edge of the SUBDIVIDED sheet.
+
+        A generator that thickens a sheet with Solidify and rounds it
+        with Subdivision Surface renders an edge that is a smooth
+        spline, while its mesh data still holds the coarse control
+        polygon.  A rim read off that polygon is a chain of straight
+        runs that kinks at every control vertex and cuts the corners
+        the subdivided surface rounds, so it visibly parts from the
+        edge it is meant to trim.  Evaluating the object with its
+        Solidify modifiers hidden gives the subdivided mid-sheet -- the
+        outline the render actually shows -- and the rim is traced
+        along that instead.  With no Subdivision modifier this is the
+        mesh data again, so it falls back to `add_rim_from_object`.
+        """
+        if not any(m.type == 'SUBSURF' and m.show_viewport
+                   for m in getattr(obj, 'modifiers', ())):
+            return add_rim_from_object(context, obj, label, thickness,
+                                       smooth, profile, method, twist,
+                                       reeds)
+        hidden = [m for m in obj.modifiers
+                  if m.type == 'SOLIDIFY' and m.show_viewport]
+        for m in hidden:
+            m.show_viewport = False
+        try:
+            context.view_layer.update()
+            ev = obj.evaluated_get(context.evaluated_depsgraph_get())
+            me = ev.to_mesh()
+            verts = [tuple(v.co) for v in me.vertices]
+            faces = [tuple(p.vertices) for p in me.polygons]
+            ev.to_mesh_clear()
+        finally:
+            for m in hidden:
+                m.show_viewport = True
+        if profile is None:
+            profile = 'ROUND'
+        if method is None:
+            method = 'ANCHORED'
+        return add_rim_curve(context, obj, label, verts, faces,
+                             thickness, smooth, profile, method, twist,
+                             reeds)
+
 
 def _selftest():
     ok = True

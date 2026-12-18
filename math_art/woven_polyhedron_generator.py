@@ -617,8 +617,8 @@ if _IN_BLENDER:
         rim_profile: _rim.rim_profile_prop()
         rim_twist: _rim.rim_twist_prop()
         rim_reeds: _rim.rim_reeds_prop()
-        # These rims are coarse polygons with real corners, so they get
-        # the anchored fit; the level-set generators keep the default.
+        # The rim is traced along the subdivided sheet (the outline the
+        # render shows), anchored so its real corners stay put.
 
         solid: EnumProperty(
             name="Outer Solid", items=SOLID_ITEMS, default='DODECA',
@@ -755,7 +755,7 @@ if _IN_BLENDER:
             if self.rim:
                 _ob = context.active_object
                 if _ob is not None:
-                    _rim.add_rim_from_object(
+                    _rim.add_rim_from_subdivided(
                         context, _ob, _ob.name,
                         self.rim_thickness, self.rim_smooth,
                         self.rim_profile, 'ANCHORED',
