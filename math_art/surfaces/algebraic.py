@@ -278,7 +278,7 @@ _HAUSER = (
          * (y**2 + z**2)) - (1)),
     ('DURCHBLICK', "Durchblick",
      "x^3y+xz^3+y^3z+z^3+5z = 0",
-     'BOX', 1.2,
+     'BALL', 5.0,
      lambda x, y, z, mu: x**3 * y + x * z**3 + y**3 * z + z**3 + 5 * z),
     ('EISTUETE', "Eistuete",
      "(x^2+y^2)^3 = 4x^2y^2(z^2+1)",
@@ -315,7 +315,7 @@ _HAUSER = (
      lambda x, y, z, mu: y**2 + z**3 - z**4 - x**2 * z**2),
     ('HIMMEL_UND_HOELLE', "Himmel und Hoelle",
      "x^2-y^2z^2=0",
-     'BALL', 2.5,
+     'BALL', 4.0,
      lambda x, y, z, mu: x**2 - y**2 * z**2),
     ('KOLIBRI', "Kolibri",
      "x^3 + x^2z^2 - y^2",
@@ -361,7 +361,7 @@ _HAUSER = (
      lambda x, y, z, mu: x**4 - x**2 - y**2 * z**2),
     ('TAUBE', "Taube",
      "256z^3-128x^2z^2+16x^4z+144xy^2z - 4x^3y^2-27y^4 =0",
-     'BOX', 1.2,
+     'BALL', 4.0,
      lambda x, y, z, mu:
          256 * z**3 - 128 * x**2 * z**2 + 16 * x**4 * z + 144 * x *
          y**2 * z - 4 * x**3 * y**2 - 27 * y**4),
@@ -372,7 +372,7 @@ _HAUSER = (
          ((y**3 - x**2 - z**2)**3) - (27 * x**2 * y**3 * z**2)),
     ('TOBEL', "Tobel",
      "x^3 z + x^2 + yz^3 + z^4 = 3xyz",
-     'BOX', 1.2,
+     'BALL', 16.0,
      lambda x, y, z, mu:
          (x**3 * z + x**2 + y * z**3 + z**4) - (3 * x * y * z)),
     ('VIS_A_VIS', "Vis a vis",
